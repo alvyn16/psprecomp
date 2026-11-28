@@ -281,13 +281,13 @@ static void draw_extra_windows(void) {
     if (g_show_controls) {
         ImGui::SetNextWindowSize(ImVec2(330, 270), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Controls", &g_show_controls)) {
-            ImGui::Text("Analog Stick:  I / J / K / L");
+            ImGui::Text("Move (Stick):  W / A / S / D");
             ImGui::Text("D-Pad:         Arrow keys");
-            ImGui::Text("Cross / X:     Z");
-            ImGui::Text("Circle / O:    X");
-            ImGui::Text("Square / []:   A");
-            ImGui::Text("Triangle / ^:  S");
-            ImGui::Text("L / R:         Q / W");
+            ImGui::Text("Cross / X:     K");
+            ImGui::Text("Circle / O:    L");
+            ImGui::Text("Square / []:   J");
+            ImGui::Text("Triangle / ^:  I");
+            ImGui::Text("L / R:         U / O");
             ImGui::Text("Start / Sel:   Enter / Backspace");
             ImGui::Separator();
             ImGui::Text("Toggle Menu:   F1 or Esc");

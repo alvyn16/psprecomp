@@ -48,16 +48,16 @@ static uint32_t g_px[W * H];
 static uint32_t keyboard(uint8_t *ax, uint8_t *ay) {
     static const int K[] = {
         VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT,
-        'Z', 'X', 'A', 'S', 'Q', 'W', VK_RETURN, VK_BACK
+        'K', 'L', 'J', 'I', 'U', 'O', VK_RETURN, VK_BACK
     };
     uint32_t b = 0;
     for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
         if (GetAsyncKeyState(K[i]) & 0x8000) b |= g_button_map[i];
     if (ax && ay) {
-        if (GetAsyncKeyState('J') & 0x8000) *ax = 0;
-        else if (GetAsyncKeyState('L') & 0x8000) *ax = 255;
-        if (GetAsyncKeyState('I') & 0x8000) *ay = 0;
-        else if (GetAsyncKeyState('K') & 0x8000) *ay = 255;
+        if (GetAsyncKeyState('A') & 0x8000) *ax = 0;
+        else if (GetAsyncKeyState('D') & 0x8000) *ax = 255;
+        if (GetAsyncKeyState('W') & 0x8000) *ay = 0;
+        else if (GetAsyncKeyState('S') & 0x8000) *ay = 255;
     }
     return b;
 }
@@ -305,8 +305,8 @@ static void audio_callback(void *user, Uint8 *stream, int len) {
 static uint32_t keyboard(uint8_t *ax, uint8_t *ay) {
     static const SDL_Scancode K[] = {
         SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT,
-        SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_A, SDL_SCANCODE_S,
-        SDL_SCANCODE_Q, SDL_SCANCODE_W, SDL_SCANCODE_RETURN, SDL_SCANCODE_BACKSPACE
+        SDL_SCANCODE_K, SDL_SCANCODE_L, SDL_SCANCODE_J, SDL_SCANCODE_I,
+        SDL_SCANCODE_U, SDL_SCANCODE_O, SDL_SCANCODE_RETURN, SDL_SCANCODE_BACKSPACE
     };
     /* Keys belong to the focused window: a game must not keep moving while
      * the player is typing into another application. The controller has no
@@ -317,10 +317,10 @@ static uint32_t keyboard(uint8_t *ax, uint8_t *ay) {
     for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
         if (keys[K[i]]) b |= g_button_map[i];
     if (ax && ay) {
-        if (keys[SDL_SCANCODE_J]) *ax = 0;
-        else if (keys[SDL_SCANCODE_L]) *ax = 255;
-        if (keys[SDL_SCANCODE_I]) *ay = 0;
-        else if (keys[SDL_SCANCODE_K]) *ay = 255;
+        if (keys[SDL_SCANCODE_A]) *ax = 0;
+        else if (keys[SDL_SCANCODE_D]) *ax = 255;
+        if (keys[SDL_SCANCODE_W]) *ay = 0;
+        else if (keys[SDL_SCANCODE_S]) *ay = 255;
     }
     return b;
 }
