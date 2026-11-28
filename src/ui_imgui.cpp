@@ -281,6 +281,7 @@ static void draw_extra_windows(void) {
     if (g_show_controls) {
         ImGui::SetNextWindowSize(ImVec2(330, 270), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Controls", &g_show_controls)) {
+            ImGui::Text("Analog Stick:  I / J / K / L");
             ImGui::Text("D-Pad:         Arrow keys");
             ImGui::Text("Cross / X:     Z");
             ImGui::Text("Circle / O:    X");

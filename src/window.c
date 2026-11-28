@@ -45,7 +45,7 @@ static int g_scale;
 static const char *g_title = "psprecomp";
 static uint32_t g_px[W * H];
 
-static uint32_t keyboard(void) {
+static uint32_t keyboard(uint8_t *ax, uint8_t *ay) {
     static const int K[] = {
         VK_UP, VK_RIGHT, VK_DOWN, VK_LEFT,
         'Z', 'X', 'A', 'S', 'Q', 'W', VK_RETURN, VK_BACK
@@ -53,6 +53,12 @@ static uint32_t keyboard(void) {
     uint32_t b = 0;
     for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
         if (GetAsyncKeyState(K[i]) & 0x8000) b |= g_button_map[i];
+    if (ax && ay) {
+        if (GetAsyncKeyState('J') & 0x8000) *ax = 0;
+        else if (GetAsyncKeyState('L') & 0x8000) *ax = 255;
+        if (GetAsyncKeyState('I') & 0x8000) *ay = 0;
+        else if (GetAsyncKeyState('K') & 0x8000) *ay = 255;
+    }
     return b;
 }
 
@@ -122,7 +128,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER: {
         uint8_t ax = 128, ay = 128;
         uint32_t b = pad(&ax, &ay);
-        if (GetForegroundWindow() == h) b |= keyboard();   /* keys only when focused */
+        if (GetForegroundWindow() == h) b |= keyboard(&ax, &ay);   /* keys only when focused */
         psp_ctrl_set(b, ax, ay);
         InvalidateRect(h, NULL, FALSE);
         return 0;
@@ -296,7 +302,7 @@ static void audio_callback(void *user, Uint8 *stream, int len) {
     SDL_UnlockMutex(g_audio_lock);
 }
 
-static uint32_t keyboard(void) {
+static uint32_t keyboard(uint8_t *ax, uint8_t *ay) {
     static const SDL_Scancode K[] = {
         SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT,
         SDL_SCANCODE_Z, SDL_SCANCODE_X, SDL_SCANCODE_A, SDL_SCANCODE_S,
@@ -310,6 +316,12 @@ static uint32_t keyboard(void) {
     uint32_t b = 0;
     for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
         if (keys[K[i]]) b |= g_button_map[i];
+    if (ax && ay) {
+        if (keys[SDL_SCANCODE_J]) *ax = 0;
+        else if (keys[SDL_SCANCODE_L]) *ax = 255;
+        if (keys[SDL_SCANCODE_I]) *ay = 0;
+        else if (keys[SDL_SCANCODE_K]) *ay = 255;
+    }
     return b;
 }
 
@@ -509,10 +521,10 @@ static int SDLCALL window_main(void *arg) {
         g_focused = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
         uint8_t ax = 128, ay = 128;
 #ifdef PSPRECOMP_IMGUI_UI
-        uint32_t kbd = psp_overlay_want_keyboard() ? 0u : keyboard();
+        uint32_t kbd = psp_overlay_want_keyboard() ? 0u : keyboard(&ax, &ay);
         psp_ctrl_set(kbd | pad(&ax, &ay), ax, ay);
 #else
-        psp_ctrl_set(keyboard() | pad(&ax, &ay), ax, ay);
+        psp_ctrl_set(keyboard(&ax, &ay) | pad(&ax, &ay), ax, ay);
 #endif
         const uint64_t fgen = psp_render_front_gen();
         const Uint32 now_ms = SDL_GetTicks();
