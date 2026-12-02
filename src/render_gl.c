@@ -576,12 +576,15 @@ static void gl_flush_batch(void);
 
 static void gl_invalidate_state(void) {
     g_sc.valid = 0;
+    g_sc.have_blend_col = 0;
+    g_sc.u_tex_set = 0;
+    g_sc.vao_bound = 0;
 }
 
 static void gl_bind_fbo(GLuint fbo) {
     if (!g_sc.valid || g_sc.fbo != fbo) {
         g_gl.BindFramebuffer(GL_FRAMEBUFFER, fbo);
-        if (g_sc.valid) g_sc.fbo = fbo;
+        g_sc.fbo = fbo;
     }
 }
 
@@ -589,7 +592,7 @@ static void gl_bind_tex0(GLuint tex) {
     if (!g_sc.valid || g_sc.tex0 != tex) {
         g_gl.ActiveTexture(GL_TEXTURE0);
         g_gl.BindTexture(GL_TEXTURE_2D, tex);
-        if (g_sc.valid) g_sc.tex0 = tex;
+        g_sc.tex0 = tex;
     }
 }
 
@@ -727,7 +730,7 @@ static uint64_t hash_texture(const psp_draw_state *st) {
     const uint8_t *ptr = psp_mem_ptr(st->tex_addr, 4);
     if (ptr) {
         const size_t n32 = byte_len / 4u;
-        const size_t step = n32 > 64u ? n32 / 64u : 1u;
+        const size_t step = n32 > 256u ? n32 / 256u : 1u;
         for (size_t i = 0; i < n32; i += step) {
             uint32_t w;
             memcpy(&w, ptr + i * 4u, 4);
