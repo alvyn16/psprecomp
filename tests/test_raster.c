@@ -867,6 +867,35 @@ static void test_near_clip_modes(void) {
     end_list();
     CHECK(pixel(300, 170) == 0xFFFF00FFu, "clipped triangle fan draws first wedge: 0x%08X", pixel(300, 170));
     CHECK(pixel(250, 200) == 0xFFFF00FFu, "clipped triangle fan anchors v0 for second wedge: 0x%08X", pixel(250, 200));
+
+    /* TRIANGLE_STRIP (5 verts) with backface culling (BCE=1, CW front) and v4 behind the eye:
+     * odd strip triangles (i & 1) must flip winding so they aren't backface-culled. */
+    psp_ge_reset();
+    clear_fb();
+    g_pc = 0;
+    cmd(0x10, (VERTS >> 8) & 0xFF0000);
+    cmd(0x9C, FB & 0xFFFFFF);
+    cmd(0x9D, ((FB >> 8) & 0xFF0000) | 480);
+    cmd(0x12, VTYPE_3D);
+    cmd(0x01, VERTS & 0xFFFFFF);
+    cmd(0x1D, 1); /* BCE: backface culling on */
+    cmd(0x9B, 0); /* FFACE: CW front */
+    fcmd(0x42, 240.0f);  fcmd(0x43, -136.0f);
+    fcmd(0x45, 2048.0f); fcmd(0x46, 2048.0f);
+    cmd(0x4C, (2048 - 240) << 4);
+    cmd(0x4D, (2048 - 136) << 4);
+    cmd(0x3A, 0); for (int k = 0; k < 12; k++) fcmd(0x3B, ident[k]);
+    cmd(0x3C, 0); for (int k = 0; k < 12; k++) fcmd(0x3D, ident[k]);
+    cmd(0x3E, 0); for (int k = 0; k < 16; k++) fcmd(0x3F, proj[k]);
+    fvertex_z(0, -0.5f, -0.5f, -1.0f, 0xFFFF8800u);
+    fvertex_z(1, -0.5f,  0.5f, -1.0f, 0xFFFF8800u);
+    fvertex_z(2,  0.0f, -0.5f, -1.0f, 0xFFFF8800u);
+    fvertex_z(3,  0.0f,  0.5f, -1.0f, 0xFFFF8800u);
+    fvertex_z(4,  0.5f, -0.5f,  1.0f, 0xFFFF8800u); /* behind the eye -> forces need_clip */
+    cmd(0x04, (4u << 16) | 5); /* PSP_PRIM_TRIANGLE_STRIP */
+    end_list();
+    CHECK(pixel(150, 180) == 0xFFFF8800u, "clipped triangle strip draws even tri 0: 0x%08X", pixel(150, 180));
+    CHECK(pixel(220, 100) == 0xFFFF8800u, "clipped triangle strip preserves odd tri 1 winding under culling: 0x%08X", pixel(220, 100));
 }
 
 /* CALL/RET with ORIGIN_ADDR and OFFSET_ADDR across uncached stall addresses. */
@@ -1078,6 +1107,42 @@ static void test_hires_scale_and_gl_fallback(void) {
             CHECK(front2x[20 * 960 + 20] == 0xFF0000FFu,
                   "gl 2x RTT 512x512 background at (20,20): 0x%08X",
                   front2x[20 * 960 + 20]);
+        }
+        /* Verify perspective-correct UV interpolation in render_gl when clip[3] (w) varies. */
+        psp_write32(TEX + 0, 0xFF0000FFu);
+        psp_write32(TEX + 4, 0xFF00FF00u);
+        psp_write32(TEX + 8, 0xFF0000FFu);
+        psp_write32(TEX + 12, 0xFF00FF00u);
+        psp_draw_state pst;
+        memset(&pst, 0, sizeof pst);
+        pst.tex_enable = 1;
+        pst.tex_addr = TEX;
+        pst.tex_bw = 2;
+        pst.tex_w = 2;
+        pst.tex_h = 2;
+        pst.tex_fmt = PSP_TPSM_8888;
+        pst.tex_clamp_u = 1;
+        pst.tex_clamp_v = 1;
+        pst.tex_func = 3; /* replace */
+        pst.sc_x1 = 479;
+        pst.sc_y1 = 271;
+        pst.zwrite = 1;
+        psp_vertex pv[4] = {
+            { 0,   0,   0.0f,   0.0f, 32768.0f, 0xFFFFFFFFu, 0.0f, 0.0f, 0, { 0, 0, 0, 19.0f } },
+            { 480, 0,   480.0f, 0.0f, 32768.0f, 0xFFFFFFFFu, 2.0f, 0.0f, 0, { 0, 0, 0, 1.0f } },
+            { 480, 272, 480.0f, 272.0f, 32768.0f, 0xFFFFFFFFu, 2.0f, 2.0f, 0, { 0, 0, 0, 1.0f } },
+            { 0,   272, 0.0f,   272.0f, 32768.0f, 0xFFFFFFFFu, 0.0f, 2.0f, 0, { 0, 0, 0, 19.0f } }
+        };
+        psp_vertex ptris[6] = { pv[0], pv[1], pv[2], pv[0], pv[2], pv[3] };
+        psp_render_current()->set_target(FB, 512, PSP_TPSM_8888);
+        psp_render_current()->draw(PSP_PRIM_TRIANGLES, ptris, 6, &pst);
+        psp_render_current()->finish();
+        psp_render_current()->present();
+        if (front2x && psp_render_copy_front(front2x, 960u * 544u, &fw, &fh) == 0 && fw == 960) {
+            /* At s=0.25 (x=240 in 2x): affine u=0.5 (red); perspective u=1.727 (green). */
+            CHECK(front2x[200 * 960 + 240] == 0xFF00FF00u,
+                  "gl perspective-correct w interpolation samples green at s=0.25: 0x%08X",
+                  front2x[200 * 960 + 240]);
         }
         if (front2x) free(front2x);
         }

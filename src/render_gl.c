@@ -45,7 +45,7 @@
 
 typedef struct {
     float x, y;
-    float z;
+    float z, w;
     float r, g, b, a;
     float u, v;
 } gl_vert;
@@ -407,14 +407,15 @@ static const char *VS_SRC =
     "layout(location = 1) in float a_z;\n"
     "layout(location = 2) in vec4 a_col;\n"
     "layout(location = 3) in vec2 a_uv;\n"
+    "layout(location = 4) in float a_w;\n"
     "flat out vec4 v_flat;\n"
     "out vec4 v_smooth;\n"
     "out vec2 v_uv;\n"
     "void main() {\n"
     "    float nx = a_pos.x * (2.0 / 480.0) - 1.0;\n"
     "    float ny = a_pos.y * (2.0 / 272.0) - 1.0;\n"
-    "    float nz = clamp(a_z, 0.0, 65535.0) * (2.0 / 65535.0) - 1.0;\n"
-    "    gl_Position = vec4(nx, ny, nz, 1.0);\n"
+    "    float nz = a_z * (2.0 / 65535.0) - 1.0;\n"
+    "    gl_Position = vec4(nx * a_w, ny * a_w, nz * a_w, a_w);\n"
     "    v_flat = a_col;\n"
     "    v_smooth = a_col;\n"
     "    v_uv = a_uv;\n"
@@ -1411,6 +1412,9 @@ static int gl_init(int width, int height) {
     g_gl.VertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(gl_vert), (void *)offsetof(gl_vert, r));
     g_gl.EnableVertexAttribArray(3);
     g_gl.VertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(gl_vert), (void *)offsetof(gl_vert, u));
+    g_gl.EnableVertexAttribArray(4);
+    g_gl.VertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(gl_vert), (void *)offsetof(gl_vert, w));
+    g_gl.Enable(GL_DEPTH_CLAMP);
 
     g_front_lock = SDL_CreateMutex();
     g_front_px = (uint32_t *)calloc((size_t)(BASE_W * MAX_SCALE) * (size_t)(BASE_H * MAX_SCALE), 4u);
@@ -1513,6 +1517,7 @@ static void pack_vert(gl_vert *dst, const psp_vertex *src) {
     dst->x = src->fx;
     dst->y = src->fy;
     dst->z = src->z;
+    dst->w = src->clip[3] > 0.0001f ? src->clip[3] : 1.0f;
     dst->r = (float)(src->rgba & 0xFFu) / 255.0f;
     dst->g = (float)((src->rgba >> 8) & 0xFFu) / 255.0f;
     dst->b = (float)((src->rgba >> 16) & 0xFFu) / 255.0f;
@@ -1812,8 +1817,8 @@ static GLenum pack_verts(gl_vert *out, int prim, const psp_vertex *v, int count)
             ab = b; ab.y = a.y; ab.v = a.v;
             ba = a; ba.y = b.y; ba.v = b.v;
             /* Last vertex of BOTH triangles is b so flat/clear uses v1's color & z. */
-            ba.r = b.r; ba.g = b.g; ba.b = b.b; ba.a = b.a; ba.z = b.z;
-            ab.r = b.r; ab.g = b.g; ab.b = b.b; ab.a = b.a; ab.z = b.z;
+            ba.r = b.r; ba.g = b.g; ba.b = b.b; ba.a = b.a; ba.z = b.z; ba.w = b.w;
+            ab.r = b.r; ab.g = b.g; ab.b = b.b; ab.a = b.a; ab.z = b.z; ab.w = b.w;
             out[i * 6 + 0] = a;
             out[i * 6 + 1] = ab;
             out[i * 6 + 2] = b;

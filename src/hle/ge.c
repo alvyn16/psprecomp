@@ -650,12 +650,12 @@ static void clip_project(psp_vertex *v) {
     if (w < NEAR_EPS) w = NEAR_EPS;
     float sx = v->clip[0] / w * g_xf.xscale + g_xf.xpos - g_xf.offx;
     float sy = v->clip[1] / w * g_xf.yscale + g_xf.ypos - g_xf.offy;
+    v->fx = sx;
+    v->fy = sy;
     /* Edge functions are integer; keep clamped intersections from overflowing
      * them when a vertex is very close to the near plane. */
     if (sx < -16384.0f) sx = -16384.0f; else if (sx > 16384.0f) sx = 16384.0f;
     if (sy < -16384.0f) sy = -16384.0f; else if (sy > 16384.0f) sy = 16384.0f;
-    v->fx = sx;
-    v->fy = sy;
     v->x = (int)floorf(sx);
     v->y = (int)floorf(sy);
     v->z = v->clip[2] / w * g_xf.zscale + g_xf.zpos;
@@ -757,9 +757,10 @@ static void draw_prim(uint32_t type, uint32_t count) {
         const uint32_t start = (type == PSP_PRIM_TRIANGLE_FAN) ? 1u : 0u;
         const uint32_t end_off = (type == PSP_PRIM_TRIANGLE_FAN) ? 1u : 2u;
         for (uint32_t i = start; i + end_off < n; i += step) {
+            const int odd_strip = (type == PSP_PRIM_TRIANGLE_STRIP) && (i & 1u);
             psp_vertex tri[3] = {
-                type == PSP_PRIM_TRIANGLE_FAN ? v[0] : v[i],
-                type == PSP_PRIM_TRIANGLE_FAN ? v[i] : v[i + 1],
+                type == PSP_PRIM_TRIANGLE_FAN ? v[0] : v[odd_strip ? i + 1 : i],
+                type == PSP_PRIM_TRIANGLE_FAN ? v[i] : v[odd_strip ? i : i + 1],
                 type == PSP_PRIM_TRIANGLE_FAN ? v[i + 1] : v[i + 2]
             };
             const int m = clip_near(tri, out);
