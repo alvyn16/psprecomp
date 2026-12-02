@@ -862,7 +862,12 @@ static void warn_wait(const char *what, const char *name) {
  * One copy, so that all three of those are true of every wait. */
 static uint32_t wait_loop(int (*ready)(void *), void *ctx, uint64_t timeout_us,
                           int kind, const char *what, const char *name) {
+#if PSPRECOMP_REAL_THREADS
+    const int use_host_clock = timeout_us && others_alive();
+    uint64_t deadline = timeout_us ? (use_host_clock ? host_now_us() : g_vtime_us) + timeout_us : 0;
+#else
     uint64_t deadline = timeout_us ? g_vtime_us + timeout_us : 0;
+#endif
     uint64_t ticks = 0;
 
     for (;;) {
@@ -875,7 +880,14 @@ static uint32_t wait_loop(int (*ready)(void *), void *ctx, uint64_t timeout_us,
         return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
 #endif
         check_terminated();
+#if PSPRECOMP_REAL_THREADS
+        if (deadline) {
+            uint64_t cur = use_host_clock ? host_now_us() : g_vtime_us;
+            if (cur >= deadline) return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
+        }
+#else
         if (deadline && g_vtime_us >= deadline) return SCE_KERNEL_ERROR_WAIT_TIMEOUT;
+#endif
         if (!deadline && ++ticks > WAIT_TICKS_MAX) {
 #if PSPRECOMP_REAL_THREADS
             if (others_alive()) {
@@ -893,7 +905,12 @@ static uint32_t wait_loop(int (*ready)(void *), void *ctx, uint64_t timeout_us,
         }
         uint64_t step = TICK_US;
         if (deadline) {
+#if PSPRECOMP_REAL_THREADS
+            uint64_t cur = use_host_clock ? host_now_us() : g_vtime_us;
+            uint64_t rem = cur < deadline ? deadline - cur : 0;
+#else
             uint64_t rem = deadline - g_vtime_us;
+#endif
             if (kind == W_DELAY && rem >= 2000ull) step = rem < 4000ull ? rem : 4000ull;
             else if (rem < step) step = rem;
         } else if (kind == W_MUTEX || kind == W_SEMA || kind == W_FLAG ||
@@ -1290,7 +1307,13 @@ static void hle_GetThreadStackFreeSize(void) {
 /* Kept ahead of the epoch the run started at, so a game that compares two
  * readings -- or against a value it stored at startup -- never sees time go
  * backwards, and so the value is in the same range a real clock would give. */
-static uint64_t now_us(void) { return g_epoch_us + g_vtime_us; }
+static uint64_t now_us(void) {
+#if PSPRECOMP_REAL_THREADS
+    return host_now_us();
+#else
+    return g_epoch_us + g_vtime_us;
+#endif
+}
 
 static void hle_GetSystemTime(void) {
     uint32_t out = psp_arg(0);

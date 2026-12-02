@@ -179,8 +179,8 @@ static uint32_t dxt_texel(render_ctx *ctx, const psp_draw_state *st, uint32_t x,
         const uint32_t al = (tex_r16(base, st->tex_addr, blk_off + 8 + (y & 3) * 2) >> ((x & 3) * 4)) & 0xF;
         out = (out & 0x00FFFFFFu) | ((al * 17) << 24);
     } else if (st->tex_fmt == PSP_TPSM_DXT5) {
-        const uint64_t bits = (uint64_t)tex_r16(base, st->tex_addr, blk_off + 12) |
-                              ((uint64_t)tex_r32(base, st->tex_addr, blk_off + 8) << 16);
+        const uint64_t bits = (uint64_t)tex_r32(base, st->tex_addr, blk_off + 8) |
+                              ((uint64_t)tex_r16(base, st->tex_addr, blk_off + 12) << 32);
         const int a0 = tex_r8(base, st->tex_addr, blk_off + 14);
         const int a1 = tex_r8(base, st->tex_addr, blk_off + 15);
         const int k = (int)(bits >> (3 * i)) & 7;

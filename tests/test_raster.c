@@ -589,6 +589,29 @@ static void test_dxt1(void) {
     CHECK(psp_render_unsupported_texels() == 0, "no texel was undecodable");
 }
 
+/* One DXT5 block, PSP layout: 8-byte color half first, then 8-byte alpha half
+ * (32-bit low alpha indices at +8, 16-bit high indices at +12, a0 at +14, a1 at +15). */
+static void test_dxt5(void) {
+    psp_write32(TEX + 0, 0x00000000u);             /* all color indices = 0 (blue) */
+    psp_write16(TEX + 4, 0xF800);
+    psp_write16(TEX + 6, 0x001F);
+    psp_write32(TEX + 8, 0x00000088u);             /* i=0:0, i=1:1, i=2:2 */
+    psp_write16(TEX + 12, 0xE000);                 /* i=15 (y=3,x=3): 7 (bits 45..47) */
+    psp_write16(TEX + 14, 0x00FF);                 /* a0=255 (+14), a1=0 (+15) */
+    psp_ge_reset();
+    clear_fb();
+    begin_tex_list(10, 2, 2, 0);                   /* DXT5, 4x4 */
+    tvertex(0, 0, 0, 0, 0, 0xFFFFFFFFu);
+    tvertex(1, 4, 4, 4, 4, 0xFFFFFFFFu);
+    cmd(0x04, (6u << 16) | 2);
+    end_list();
+    CHECK(pixel(0, 0) == 0xFFFF0000u, "DXT5 alpha idx 0 (a0=255): 0x%08X", pixel(0, 0));
+    CHECK(pixel(1, 0) == 0x00FF0000u, "DXT5 alpha idx 1 (a1=0): 0x%08X", pixel(1, 0));
+    CHECK(pixel(2, 0) == 0xDAFF0000u, "DXT5 alpha idx 2 (6/7*255=218): 0x%08X", pixel(2, 0));
+    CHECK(pixel(3, 3) == 0x24FF0000u, "DXT5 alpha idx 7 crossing +12 (1/7*255=36): 0x%08X", pixel(3, 3));
+    CHECK(psp_render_unsupported_texels() == 0, "no texel was undecodable");
+}
+
 /* Through-mode sprites with a depth: GEQUAL keeps the nearer (larger) one,
  * and an equal depth passes, so coplanar layers draw in order. */
 static void zsprite(int idx, int x0, int y0, int x1, int y1, int z, uint32_t rgba) {
@@ -1088,6 +1111,7 @@ int main(void) {
     test_alpha_test_and_blend();
     test_clear_mode_and_scissor();
     test_dxt1();
+    test_dxt5();
     test_depth();
     test_samples_at_pixel_centres();
     test_vertex_flow();

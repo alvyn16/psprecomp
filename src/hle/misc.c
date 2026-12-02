@@ -373,15 +373,21 @@ static uint64_t host_now_us(void) {
 static uint64_t g_audio_due_us[AUDIO_CHANNELS];
 #endif
 
+#if PSPRECOMP_REAL_THREADS
+static void pace_audio_due_us(uint64_t *due, uint64_t play_us) {
+    uint64_t now = host_now_us();
+    const uint64_t max_lag_us = 60000ull;
+    const uint64_t lead_us = play_us > 24000ull ? play_us : 24000ull;
+    if (*due == 0 || *due + max_lag_us < now) *due = now;
+    *due += play_us;
+    while (host_now_us() + lead_us < *due) psp_threadman_yield();
+}
+#endif
+
 static void wait_channel_pacing(uint32_t ch, uint32_t samples) {
     const uint64_t play_us = (uint64_t)samples * 1000000u / 44100u;
 #if PSPRECOMP_REAL_THREADS
-    if (ch < AUDIO_CHANNELS) {
-        uint64_t now = host_now_us();
-        if (g_audio_due_us[ch] < now) g_audio_due_us[ch] = now;   /* underrun */
-        g_audio_due_us[ch] += play_us;
-        while (host_now_us() + play_us < g_audio_due_us[ch]) psp_threadman_yield();
-    }
+    if (ch < AUDIO_CHANNELS) pace_audio_due_us(&g_audio_due_us[ch], play_us);
 #else
     (void)ch;
     psp_threadman_delay(play_us);
@@ -443,10 +449,7 @@ static void hle_Output2OutputBlocking(void) {
     submit_guest_pcm(8, buf, samples, v, v, 0);
     const uint64_t play_us = (uint64_t)samples * 1000000u / 44100u;
 #if PSPRECOMP_REAL_THREADS
-    uint64_t now = host_now_us();
-    if (g_output2_due_us < now) g_output2_due_us = now;
-    g_output2_due_us += play_us;
-    while (host_now_us() + play_us < g_output2_due_us) psp_threadman_yield();
+    pace_audio_due_us(&g_output2_due_us, play_us);
 #else
     psp_threadman_delay(play_us);
 #endif
@@ -466,8 +469,28 @@ static void hle_SetChannelDataLen(void) {
     psp_ret(SCE_KERNEL_ERROR_OK);
 }
 
-/* Zero remaining means "ready for more", so a game's audio loop keeps going. */
-static void hle_GetChannelRestLength(void) { psp_ret(0); }
+/* Report remaining queued samples from the host playback deadline so audio
+ * loops waiting for hardware queue drain (e.g. Bink) stay paced instead of
+ * overflowing or resetting. */
+static void hle_GetChannelRestLength(void) {
+    uint32_t ch = psp_arg(0);
+#if PSPRECOMP_REAL_THREADS
+    if (ch < AUDIO_CHANNELS && g_audio[ch].reserved) {
+        uint64_t now = host_now_us();
+        if (g_audio_due_us[ch] > now) {
+            uint64_t rem_us = g_audio_due_us[ch] - now;
+            uint32_t rest = (uint32_t)(rem_us * 44100ull / 1000000ull);
+            uint32_t cap = g_audio[ch].samples ? g_audio[ch].samples : 4096u;
+            if (rest > cap) rest = cap;
+            psp_ret(rest);
+            return;
+        }
+    }
+#else
+    (void)ch;
+#endif
+    psp_ret(0);
+}
 
 static int      g_vmem_locked;
 static uint32_t g_umd_cbid;

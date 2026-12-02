@@ -449,9 +449,7 @@ static const char *FS_SRC =
     "            if (u_tex_func == 0) {\n"
     "                rgb = t.rgb * c.rgb;\n"
     "            } else if (u_tex_func == 1) {\n"
-    "                vec3 m = c.rgb * (1.0 - t.a) + u_tex_env.rgb * t.a;\n"
-    "                rgb = mix(c.rgb, m, u_tex_alpha != 0 ? 1.0 : 0.0);\n"
-    "                if (u_tex_alpha == 0) rgb = c.rgb;\n"
+    "                rgb = (u_tex_alpha != 0) ? mix(c.rgb, t.rgb, t.a) : t.rgb;\n"
     "                a = c.a;\n"
     "            } else if (u_tex_func == 2) {\n"
     "                rgb = c.rgb * (1.0 - t.rgb) + u_tex_env.rgb * t.rgb;\n"
@@ -1052,7 +1050,7 @@ static GLuint get_texture_hashed(const psp_draw_state *st, int *out_w, int *out_
                         uint32_t bhi;
                         memcpy(&blo, blk + 12, 2);
                         memcpy(&bhi, blk + 8, 4);
-                        const uint64_t abits = (uint64_t)blo | ((uint64_t)bhi << 16);
+                        const uint64_t abits = (uint64_t)bhi | ((uint64_t)blo << 32);
                         const int a0 = blk[14], a1 = blk[15];
                         uint32_t alut[8];
                         alut[0] = (uint32_t)a0 << 24;
