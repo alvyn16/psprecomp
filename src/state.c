@@ -2,6 +2,7 @@
 
 #include "psprecomp/state.h"
 #include "psprecomp/cpu.h"
+#include "psprecomp/hle.h"
 #include "psprecomp/mem.h"
 
 #include <stdio.h>
@@ -26,8 +27,13 @@ static int read_all(FILE *f, void *p, size_t n) {
     return fread(p, 1, n, f) == n;
 }
 
+int psp_state_supported(void) {
+    return !psp_threadman_has_live_threads();
+}
+
 int psp_state_save(const char *path) {
     if (!path || !psp_mem.ram || !psp_mem.vram || !psp_mem.scratch) return -1;
+    if (!psp_state_supported()) return -1;
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
 
@@ -56,6 +62,7 @@ int psp_state_save(const char *path) {
 
 int psp_state_load(const char *path) {
     if (!path || !psp_mem.ram || !psp_mem.vram || !psp_mem.scratch) return -1;
+    if (!psp_state_supported()) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
 

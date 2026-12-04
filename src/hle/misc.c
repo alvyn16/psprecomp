@@ -20,6 +20,7 @@
 #  include <direct.h>
 #  define misc_mkdir(p) _mkdir(p)
 #else
+#  include <dirent.h>
 #  include <stdatomic.h>
 #  include <sys/stat.h>
 #  define misc_mkdir(p) mkdir(p, 0755)
@@ -782,6 +783,307 @@ static void savedata_write_name(uint32_t param, const char *save) {
     }
 }
 
+#define MAX_SECURE_FILES 16
+static char g_secure_files[MAX_SECURE_FILES][16];
+
+static void savedata_track_secure(const char *name, int add) {
+    if (!name || !name[0]) return;
+    for (int i = 0; i < MAX_SECURE_FILES; i++) {
+        if (strcmp(g_secure_files[i], name) == 0) {
+            if (!add) g_secure_files[i][0] = '\0';
+            return;
+        }
+    }
+    if (!add) return;
+    for (int i = 0; i < MAX_SECURE_FILES; i++) {
+        if (!g_secure_files[i][0]) {
+            snprintf(g_secure_files[i], sizeof g_secure_files[i], "%s", name);
+            return;
+        }
+    }
+}
+
+static int savedata_str_eq_ci(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+        char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+        if (ca != cb) return 0;
+    }
+    return *a == *b;
+}
+
+static int savedata_file_bucket(const char *name) {
+    if (savedata_str_eq_ci(name, "PARAM.SFO") ||
+        savedata_str_eq_ci(name, "ICON0.PNG") ||
+        savedata_str_eq_ci(name, "ICON1.PMF") ||
+        savedata_str_eq_ci(name, "PIC1.PNG") ||
+        savedata_str_eq_ci(name, "SND0.AT3"))
+        return 2;
+    if (savedata_str_eq_ci(name, "SECURE.BIN")) return 0;
+    for (int i = 0; i < MAX_SECURE_FILES; i++)
+        if (g_secure_files[i][0] && strcmp(g_secure_files[i], name) == 0)
+            return 0;
+    return 1;
+}
+
+static void savedata_write_u64(uint32_t addr, uint64_t v) {
+    psp_write32(addr + 0u, (uint32_t)(v & 0xFFFFFFFFu));
+    psp_write32(addr + 4u, (uint32_t)(v >> 32));
+}
+
+static void savedata_write_cstr(uint32_t addr, const char *s, size_t max_bytes) {
+    if (!max_bytes) return;
+    size_t len = s ? strlen(s) : 0;
+    if (len >= max_bytes) len = max_bytes - 1u;
+    for (size_t i = 0; i < len; i++) psp_write8(addr + (uint32_t)i, (uint8_t)s[i]);
+    for (size_t i = len; i < max_bytes; i++) psp_write8(addr + (uint32_t)i, 0u);
+}
+
+static void savedata_write_psp_time(uint32_t addr, time_t t, int has_usec) {
+    struct tm tm_buf;
+    struct tm *tm_p = NULL;
+#ifdef _WIN32
+    if (localtime_s(&tm_buf, &t) == 0) tm_p = &tm_buf;
+#else
+    tm_p = localtime_r(&t, &tm_buf);
+#endif
+    uint16_t yr = tm_p ? (uint16_t)(tm_p->tm_year + 1900) : 2026u;
+    uint16_t mo = tm_p ? (uint16_t)(tm_p->tm_mon + 1) : 1u;
+    uint16_t dy = tm_p ? (uint16_t)tm_p->tm_mday : 1u;
+    uint16_t hr = tm_p ? (uint16_t)tm_p->tm_hour : 0u;
+    uint16_t mn = tm_p ? (uint16_t)tm_p->tm_min : 0u;
+    uint16_t sc = tm_p ? (uint16_t)tm_p->tm_sec : 0u;
+    psp_write16(addr + 0u, yr);
+    psp_write16(addr + 2u, mo);
+    psp_write16(addr + 4u, dy);
+    psp_write16(addr + 6u, hr);
+    psp_write16(addr + 8u, mn);
+    psp_write16(addr + 10u, sc);
+    if (has_usec) psp_write32(addr + 12u, 0u);
+}
+
+static int savedata_slot_match(const char *pat, const char *slot) {
+    if (!pat || !pat[0] || strcmp(pat, "*") == 0) return 1;
+    size_t plen = strlen(pat);
+    if (pat[plen - 1u] == '*') return strncmp(slot, pat, plen - 1u) == 0;
+    return strcmp(slot, pat) == 0;
+}
+
+static uint64_t savedata_dir_bytes(const char *dir) {
+    uint64_t total = 0;
+#ifdef _WIN32
+    char glob[1120];
+    WIN32_FIND_DATAA fd;
+    snprintf(glob, sizeof glob, "%s\\*", dir);
+    HANDLE h = FindFirstFileA(glob, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            total += ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char full[2048];
+        struct stat st;
+        int n = snprintf(full, sizeof full, "%s/%s", dir, de->d_name);
+        if (n > 0 && (size_t)n < sizeof full && stat(full, &st) == 0 && S_ISREG(st.st_mode))
+            total += (uint64_t)st.st_size;
+    }
+    closedir(d);
+#endif
+    return total;
+}
+
+static uint32_t savedata_scan_idlist(uint32_t id_list, const char *game, const char *pat) {
+    if (!id_list || !psp_mem_ptr(id_list, 12)) return SCE_KERNEL_ERROR_ILLEGAL_ARGUMENT;
+    uint32_t max_count = psp_read32(id_list + 0u);
+    uint32_t entries   = psp_read32(id_list + 8u);
+    uint32_t found = 0;
+    char root[1024];
+    snprintf(root, sizeof root, "%s/ms/PSP/SAVEDATA", psp_io_get_root());
+    const size_t glen = strlen(game);
+#ifdef _WIN32
+    char glob[1120];
+    WIN32_FIND_DATAA fd;
+    snprintf(glob, sizeof glob, "%s\\*", root);
+    HANDLE h = FindFirstFileA(glob, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.cFileName[0] == '.' || !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
+            if (glen && strncmp(fd.cFileName, game, glen) != 0) continue;
+            const char *slot = fd.cFileName + glen;
+            if (!slot[0] || !savedata_slot_match(pat, slot)) continue;
+            if (found < max_count && entries && psp_mem_ptr(entries + found * 72u, 72u)) {
+                char sub[1280];
+                snprintf(sub, sizeof sub, "%s/%s", root, fd.cFileName);
+                uint32_t ent = entries + found * 72u;
+                psp_write32(ent + 0u, 0x11FFu);
+                psp_write32(ent + 4u, 0u);
+                savedata_write_u64(ent + 8u, savedata_dir_bytes(sub));
+                time_t now = time(NULL);
+                savedata_write_psp_time(ent + 16u, now, 0);
+                savedata_write_psp_time(ent + 28u, now, 0);
+                savedata_write_psp_time(ent + 40u, now, 0);
+                savedata_write_cstr(ent + 52u, slot, 20u);
+            }
+            if (found < max_count) found++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(root);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            if (glen && strncmp(de->d_name, game, glen) != 0) continue;
+            const char *slot = de->d_name + glen;
+            if (!slot[0] || !savedata_slot_match(pat, slot)) continue;
+            char sub[1536];
+            struct stat st;
+            snprintf(sub, sizeof sub, "%s/%s", root, de->d_name);
+            if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            if (found < max_count && entries && psp_mem_ptr(entries + found * 72u, 72u)) {
+                uint32_t ent = entries + found * 72u;
+                psp_write32(ent + 0u, 0x11FFu);
+                psp_write32(ent + 4u, 0u);
+                savedata_write_u64(ent + 8u, savedata_dir_bytes(sub));
+                savedata_write_psp_time(ent + 16u, st.st_ctime, 0);
+                savedata_write_psp_time(ent + 28u, st.st_atime, 0);
+                savedata_write_psp_time(ent + 40u, st.st_mtime, 0);
+                savedata_write_cstr(ent + 52u, slot, 20u);
+            }
+            if (found < max_count) found++;
+        }
+        closedir(d);
+    }
+#endif
+    psp_write32(id_list + 4u, found);
+    return SCE_KERNEL_ERROR_OK;
+}
+
+static void savedata_write_file_entry(uint32_t ent, const char *name, uint64_t size,
+                                      time_t ct, time_t at, time_t mt) {
+    psp_write32(ent + 0u, 0x21FFu);
+    psp_write32(ent + 4u, 0u);
+    savedata_write_u64(ent + 8u, size);
+    savedata_write_psp_time(ent + 16u, ct, 1);
+    savedata_write_psp_time(ent + 32u, at, 1);
+    savedata_write_psp_time(ent + 48u, mt, 1);
+    savedata_write_cstr(ent + 64u, name, 16u);
+}
+
+static uint32_t savedata_scan_files(uint32_t file_list, const char *game, const char *save) {
+    if (!file_list || !psp_mem_ptr(file_list, 36)) return SCE_KERNEL_ERROR_ILLEGAL_ARGUMENT;
+    uint32_t max_cnt[3] = {
+        psp_read32(file_list + 0u), psp_read32(file_list + 4u), psp_read32(file_list + 8u)
+    };
+    uint32_t arr[3] = {
+        psp_read32(file_list + 24u), psp_read32(file_list + 28u), psp_read32(file_list + 32u)
+    };
+    uint32_t cnt[3] = { 0, 0, 0 };
+    char dir[1024];
+    if (savedata_path(game, save, "", dir, sizeof dir, NULL, 0) != 0)
+        return SCE_KERNEL_ERROR_ILLEGAL_ARGUMENT;
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(dir);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        for (int b = 0; b < 3; b++) psp_write32(file_list + 12u + (uint32_t)(b * 4), 0u);
+        return SCE_UTILITY_SAVEDATA_ERROR_LOAD_NO_DATA;
+    }
+    char glob[1120];
+    WIN32_FIND_DATAA fd;
+    snprintf(glob, sizeof glob, "%s\\*", dir);
+    HANDLE h = FindFirstFileA(glob, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.cFileName[0] == '.' || (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
+            int b = savedata_file_bucket(fd.cFileName);
+            if (cnt[b] < max_cnt[b] && arr[b] && psp_mem_ptr(arr[b] + cnt[b] * 80u, 80u)) {
+                uint64_t sz = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+                time_t now = time(NULL);
+                savedata_write_file_entry(arr[b] + cnt[b] * 80u, fd.cFileName, sz, now, now, now);
+                cnt[b]++;
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *d = opendir(dir);
+    if (!d) {
+        for (int b = 0; b < 3; b++) psp_write32(file_list + 12u + (uint32_t)(b * 4), 0u);
+        return SCE_UTILITY_SAVEDATA_ERROR_LOAD_NO_DATA;
+    }
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char full[1536];
+        struct stat st;
+        snprintf(full, sizeof full, "%s/%s", dir, de->d_name);
+        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        int b = savedata_file_bucket(de->d_name);
+        if (cnt[b] < max_cnt[b] && arr[b] && psp_mem_ptr(arr[b] + cnt[b] * 80u, 80u)) {
+            savedata_write_file_entry(arr[b] + cnt[b] * 80u, de->d_name, (uint64_t)st.st_size,
+                                      st.st_ctime, st.st_atime, st.st_mtime);
+            cnt[b]++;
+        }
+    }
+    closedir(d);
+#endif
+    for (int b = 0; b < 3; b++) psp_write32(file_list + 12u + (uint32_t)(b * 4), cnt[b]);
+    return SCE_KERNEL_ERROR_OK;
+}
+
+static uint32_t savedata_sum_entries_bytes(uint32_t arr, uint32_t n) {
+    uint64_t total = 0;
+    if (!arr || !n) return 0;
+    for (uint32_t i = 0; i < n && i < 64u; i++) {
+        uint32_t ent = arr + i * 24u;
+        if (!psp_mem_ptr(ent, 24u)) break;
+        total += (uint64_t)psp_read32(ent + 0u) | ((uint64_t)psp_read32(ent + 4u) << 32);
+    }
+    uint64_t kb = (total + 32767ull) / 32768ull * 32ull;
+    return kb > 0xFFFFFFFFull ? 65536u : (uint32_t)kb;
+}
+
+static void savedata_fill_sizes(uint32_t param) {
+    uint32_t ms_free = psp_read32(param + 0x5D0u);
+    if (ms_free && psp_mem_ptr(ms_free, 20u)) {
+        psp_write32(ms_free + 0u, 32768u);
+        psp_write32(ms_free + 4u, 4096u);
+        psp_write32(ms_free + 8u, 131072u);
+        savedata_write_cstr(ms_free + 12u, "128 MB", 8u);
+    }
+    uint32_t size_info = psp_read32(param + 0x5FCu);
+    if (size_info && psp_mem_ptr(size_info, 60u)) {
+        uint32_t n_sec  = psp_read32(size_info + 0u);
+        uint32_t n_norm = psp_read32(size_info + 4u);
+        uint32_t p_sec  = psp_read32(size_info + 8u);
+        uint32_t p_norm = psp_read32(size_info + 12u);
+        uint32_t need_kb = savedata_sum_entries_bytes(p_sec, n_sec) +
+                           savedata_sum_entries_bytes(p_norm, n_norm);
+        if (need_kb < 64u) need_kb = 64u;
+        char kbuf[16];
+        snprintf(kbuf, sizeof kbuf, "%u KB", need_kb);
+        psp_write32(size_info + 16u, 32768u);
+        psp_write32(size_info + 20u, 4096u);
+        psp_write32(size_info + 24u, 131072u);
+        savedata_write_cstr(size_info + 28u, "128 MB", 8u);
+        psp_write32(size_info + 36u, need_kb);
+        savedata_write_cstr(size_info + 40u, kbuf, 8u);
+        psp_write32(size_info + 48u, need_kb);
+        savedata_write_cstr(size_info + 52u, kbuf, 8u);
+    }
+}
+
 static void hle_UtilitySavedataInitStart(void) {
     uint32_t param = psp_arg(0);
     if (!param || !psp_mem_ptr(param, 0x80)) {
@@ -795,7 +1097,7 @@ static void hle_UtilitySavedataInitStart(void) {
     }
 
     uint32_t mode = psp_read32(param + 0x30u);
-    char game[16], save[24], file[16];
+    char game[14], save[21], file[14];
     read_guest_cstr(param + 0x3Cu, game, sizeof game);
     read_guest_cstr(param + 0x4Cu, save, sizeof save);
     read_guest_cstr(param + 0x64u, file, sizeof file);
@@ -833,6 +1135,8 @@ static void hle_UtilitySavedataInitStart(void) {
             savedata_write_name(param, save);
         }
         res = savedata_save_slot(param, game, save, file);
+        if (res == SCE_KERNEL_ERROR_OK && (mode == 13 || mode == 17))
+            savedata_track_secure(file[0] ? file : "DATA.BIN", 1);
         break;
     case 5: /* LISTSAVE */
         if (!savedata_pick_list_slot(list_ptr, game, file, 0, save, sizeof save)) {
@@ -854,6 +1158,7 @@ static void hle_UtilitySavedataInitStart(void) {
         char dir[1024], path[1088];
         if (savedata_path(game, save, file, dir, sizeof dir, path, sizeof path) == 0 &&
             remove(path) == 0) {
+            if (mode == 19) savedata_track_secure(file[0] ? file : "DATA.BIN", 0);
             res = SCE_KERNEL_ERROR_OK;
         } else {
             res = SCE_UTILITY_SAVEDATA_ERROR_LOAD_NO_DATA;
@@ -861,27 +1166,27 @@ static void hle_UtilitySavedataInitStart(void) {
         break;
     }
     case 8: /* SIZES */
-    case 22: /* GETSIZE */ {
-        uint32_t ms_free = psp_read32(param + 0x5D0u);
-        if (ms_free && psp_mem_ptr(ms_free, 16)) {
-            psp_write32(ms_free + 0, 32768u);
-            psp_write32(ms_free + 4, 4096u);
-            psp_write32(ms_free + 8, 131072u);
-        }
-        uint32_t size_info = psp_read32(param + 0x5FCu);
-        if (size_info && psp_mem_ptr(size_info, 64)) {
-            psp_write32(size_info + 36, 4096u);
-            psp_write32(size_info + 40, 131072u);
-        }
+    case 22: /* GETSIZE */
+        savedata_fill_sizes(param);
         res = SCE_KERNEL_ERROR_OK;
         break;
-    }
+    case 11: /* IDLIST */
+        res = savedata_scan_idlist(psp_read32(param + 0x5F4u), game, save);
+        break;
+    case 12: /* FILES */
+        res = savedata_scan_files(psp_read32(param + 0x5F8u), game, save);
+        break;
     default:
         res = SCE_KERNEL_ERROR_OK;
         break;
     }
 
     psp_write32(param + 0x1Cu, res);
+    if (getenv("PSPRECOMP_TRACE_SAVEDATA")) {
+        fprintf(stderr, "SavedataInitStart mode=%u game='%s' save='%s' file='%s' buf=0x%08X bufsz=%u sz=%u res=0x%08X\n",
+                mode, game, save, file,
+                psp_read32(param + 0x74u), psp_read32(param + 0x78u), psp_read32(param + 0x7Cu), res);
+    }
     g_savedata_status = PSP_UTILITY_DIALOG_INIT;
     psp_ret(SCE_KERNEL_ERROR_OK);
 }
@@ -958,6 +1263,7 @@ void psp_misc_reset(void) {
     g_rtc_start_ns = 0;
     g_savedata_status = PSP_UTILITY_DIALOG_NONE;
     g_msgdialog_status = PSP_UTILITY_DIALOG_NONE;
+    memset(g_secure_files, 0, sizeof g_secure_files);
     /* The interrupt mask is per thread and lives in the scheduler; a reset
      * here cannot reach another thread's bracket, and should not. */
     g_exit_requested = 0;

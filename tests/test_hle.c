@@ -1165,6 +1165,72 @@ static void test_extra_hle(void) {
           "Savedata missing returns LOAD_NO_DATA");
     CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
           call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata missing cleanup");
+
+    /* GETSIZE (22), MAKEDATASECURE (13), MAKEDATA (14), IDLIST (11), FILES (12) */
+    const uint32_t ms_free = 0x08823000u, sz_info = 0x08823100u, sz_ent = 0x08823200u;
+    const uint32_t id_list = 0x08823300u, id_ents = 0x08823400u;
+    const uint32_t fl_list = 0x08823800u, fl_sec = 0x08823900u, fl_norm = 0x08823D00u, fl_sys = 0x08824100u;
+    for (uint32_t i = 0; i < 0x1600u; i += 4) psp_write32(ms_free + i, 0);
+    psp_write32(sd + 0x30u, 22u);
+    psp_write32(sd + 0x5D0u, ms_free);
+    psp_write32(sd + 0x5FCu, sz_info);
+    psp_write32(sz_info + 4u, 1u);
+    psp_write32(sz_info + 12u, sz_ent);
+    psp_write32(sz_ent + 0u, 16384u);
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata GETSIZE");
+    CHECK(psp_read32(sz_info + 16u) == 32768u && psp_read32(sz_info + 24u) == 131072u &&
+          psp_read32(sz_info + 36u) >= 64u, "Savedata GETSIZE populates cluster/freeKB/needKB");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata GETSIZE cleanup");
+
+    psp_write32(sd + 0x30u, 13u); /* MAKEDATASECURE */
+    write_guest_str(sd + 0x4Cu, "0001");
+    write_guest_str(sd + 0x64u, "SECURE.BIN");
+    psp_write32(sd + 0x7Cu, 4u);
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata MAKEDATASECURE");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata MAKEDATASECURE cleanup");
+
+    psp_write32(sd + 0x30u, 14u); /* MAKEDATA */
+    write_guest_str(sd + 0x64u, "UNSECURE.BIN");
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata MAKEDATA");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata MAKEDATA cleanup");
+
+    psp_write32(sd + 0x30u, 11u); /* IDLIST */
+    write_guest_str(sd + 0x4Cu, "*");
+    psp_write32(sd + 0x5F4u, id_list);
+    psp_write32(id_list + 0u, 8u);
+    psp_write32(id_list + 8u, id_ents);
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata IDLIST");
+    CHECK(psp_read32(id_list + 4u) == 1u && psp_read8(id_ents + 52u) == '0' &&
+          psp_read8(id_ents + 55u) == '1', "Savedata IDLIST lists slot 0001");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata IDLIST cleanup");
+
+    psp_write32(sd + 0x30u, 12u); /* FILES */
+    write_guest_str(sd + 0x4Cu, "0001");
+    psp_write32(sd + 0x5F8u, fl_list);
+    psp_write32(fl_list + 0u, 8u); psp_write32(fl_list + 4u, 8u); psp_write32(fl_list + 8u, 5u);
+    psp_write32(fl_list + 24u, fl_sec); psp_write32(fl_list + 28u, fl_norm); psp_write32(fl_list + 32u, fl_sys);
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata FILES");
+    CHECK(psp_read32(fl_list + 12u) == 1u && psp_read32(fl_list + 16u) == 1u &&
+          psp_read8(fl_sec + 64u) == 'S' && psp_read8(fl_norm + 64u) == 'U',
+          "Savedata FILES splits SECURE.BIN and UNSECURE.BIN");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata FILES cleanup");
+
+    psp_write32(sd + 0x30u, 19u); /* ERASESECURE */
+    write_guest_str(sd + 0x64u, "SECURE.BIN");
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata ERASESECURE");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata ERASESECURE cleanup");
+    psp_write32(sd + 0x30u, 20u); /* ERASE */
+    write_guest_str(sd + 0x64u, "UNSECURE.BIN");
+    CHECK(call(0x50C4CD57u, sd, 0, 0, 0) == 0 && psp_read32(sd + 0x1Cu) == 0, "Savedata ERASE");
+    CHECK(call(0x9790B33Cu, 0, 0, 0, 0) == 0 && call(0x8874DBE0u, 0, 0, 0, 0) == 4 &&
+          call(0x8874DBE0u, 0, 0, 0, 0) == 0, "Savedata ERASE cleanup");
+
     test_rmdir("/tmp/psprecomp_hle_test/ms/PSP/SAVEDATA/ULES013880001");
     test_rmdir("/tmp/psprecomp_hle_test/ms/PSP/SAVEDATA");
     test_rmdir("/tmp/psprecomp_hle_test/ms/PSP");

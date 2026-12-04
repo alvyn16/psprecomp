@@ -21,6 +21,7 @@ extern "C" {
 #define PSP_STATE_MAGIC   0x50535354u   /* "PSST" */
 #define PSP_STATE_VERSION 1
 
+int psp_state_supported(void);
 int psp_state_save(const char *path);
 int psp_state_load(const char *path);
 

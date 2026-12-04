@@ -1913,6 +1913,18 @@ uint64_t psp_threadman_callback_deferred(void) { return g_cb_deliver_deferred; }
 uint64_t psp_threadman_created(void) { return g_created; }
 uint64_t psp_threadman_started(void) { return g_started; }
 
+int psp_threadman_has_live_threads(void) {
+    for (int i = 0; i < MAX_THREADS; i++) {
+        const psp_thread *t = &g_thread[i];
+        if (!t->used || !t->entry) continue;
+#if PSPRECOMP_REAL_THREADS
+        if (t->host_live) return 1;
+#endif
+        if (!t->exited && t->state != TH_DORMANT) return 1;
+    }
+    return 0;
+}
+
 void psp_threadman_register(void) {
     /* NIDs are SHA-1(name)[0:4] little-endian; tests/test_hle.c verifies every
      * pair below. */

@@ -44,6 +44,10 @@ static void state_path(char *out, size_t n) {
 }
 
 static void do_save(void) {
+    if (!psp_state_supported()) {
+        snprintf(g_status, sizeof g_status, "unsupported (use in-game save)");
+        return;
+    }
     char path[512];
     state_path(path, sizeof path);
     snprintf(g_status, sizeof g_status, "%s",
@@ -51,6 +55,10 @@ static void do_save(void) {
 }
 
 static void do_load(void) {
+    if (!psp_state_supported()) {
+        snprintf(g_status, sizeof g_status, "unsupported (use in-game save)");
+        return;
+    }
     char path[512];
     state_path(path, sizeof path);
     snprintf(g_status, sizeof g_status, "%s",
@@ -93,11 +101,18 @@ static void update_perf_metrics(void) {
 }
 
 static void draw_save_state_controls(void) {
+    const bool sup = psp_state_supported() != 0;
+    ImGui::BeginDisabled(!sup);
     ImGui::SliderInt("Slot", &g_slot, 0, 9);
     if (ImGui::Button("Save (F5)", ImVec2(110, 0))) do_save();
     ImGui::SameLine();
     if (ImGui::Button("Load (F8)", ImVec2(110, 0))) do_load();
-    ImGui::Text("Status: %s", g_status);
+    ImGui::EndDisabled();
+    if (!sup) {
+        ImGui::TextDisabled("Unavailable while game threads run; use in-game save.");
+    } else {
+        ImGui::Text("Status: %s", g_status);
+    }
 }
 
 static void draw_menu_bar(void) {
@@ -105,10 +120,15 @@ static void draw_menu_bar(void) {
     if (!ImGui::BeginMainMenuBar()) return;
 
     if (ImGui::BeginMenu("Game")) {
-        if (ImGui::MenuItem("Save State", "F5")) do_save();
-        if (ImGui::MenuItem("Load State", "F8")) do_load();
-        ImGui::SliderInt("Slot", &g_slot, 0, 9);
-        ImGui::TextDisabled("Status: %s", g_status);
+        const bool sup = psp_state_supported() != 0;
+        if (ImGui::MenuItem("Save State", "F5", false, sup)) do_save();
+        if (ImGui::MenuItem("Load State", "F8", false, sup)) do_load();
+        if (sup) {
+            ImGui::SliderInt("Slot", &g_slot, 0, 9);
+            ImGui::TextDisabled("Status: %s", g_status);
+        } else {
+            ImGui::TextDisabled("Save states unavailable (use in-game save)");
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) g_ov->quit_req = 1;
         ImGui::EndMenu();

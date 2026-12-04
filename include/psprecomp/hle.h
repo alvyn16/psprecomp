@@ -291,6 +291,7 @@ uint64_t psp_intr_unresolved(void);    /* handler address that is not recompiled
  * and no other instrument shows the difference. */
 uint64_t psp_threadman_created(void);
 uint64_t psp_threadman_started(void);
+int      psp_threadman_has_live_threads(void);
 
 /* Bytes of user memory still available — the cheapest end-to-end check that
  * the allocator is behaving. */
