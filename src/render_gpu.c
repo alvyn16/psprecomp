@@ -40,6 +40,7 @@ int gpu_init(int width, int height) {
                              SDL_WINDOWPOS_UNDEFINED, W, H, SDL_WINDOW_HIDDEN);
     if (!g_win) return -1;
     g_r = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE);
+    if (!g_r) g_r = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_SOFTWARE | SDL_RENDERER_TARGETTEXTURE);
     if (!g_r) { SDL_DestroyWindow(g_win); g_win = NULL; return -1; }
     g_target = SDL_CreateTexture(g_r, SDL_PIXELFORMAT_ABGR8888,
                                  SDL_TEXTUREACCESS_TARGET, W, H);
