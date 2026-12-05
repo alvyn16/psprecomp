@@ -28,6 +28,8 @@ typedef struct {
     /* Homogeneous clip-space position, kept so a triangle that straddles the
      * near plane can be clipped and reprojected instead of dropped whole. */
     float    clip[4];
+    float    uv_q;           /* homogeneous Q for projective TMATRIX (0 or 1 => 1.0) */
+    float    fog;            /* vertex fog factor 0 (none) .. 1 (full fog) */
 } psp_vertex;
 
 /* GE primitive types, from the PRIM argument's type field. */
@@ -101,6 +103,10 @@ typedef struct {
 
     uint32_t mask_rgb;       /* PMSKC: bits 0..23 mask RGB writes (1 = keep dst) */
     uint32_t mask_a;         /* PMSKA: bits 0..7 mask A writes (1 = keep dst) */
+
+    int      minz, maxz;     /* MINZ / MAXZ hardware Z bounds (0,0 => 0..65535) */
+    int      fog_enable;     /* FGE: vertex/distance fog enable */
+    uint32_t fog_col;        /* FCOL: fog RGB (0x00BBGGRR) */
 } psp_draw_state;
 
 typedef struct {

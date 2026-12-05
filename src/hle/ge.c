@@ -66,15 +66,23 @@ static uint64_t ge_now_ns(void) {
 #define GE_VTYPE        0x12
 #define GE_OFFSET_ADDR  0x13
 #define GE_ORIGIN_ADDR  0x14
-#define GE_TME          0x1E
-#define GE_BCE          0x1D
+#define GE_REGION1      0x15
+#define GE_REGION2      0x16
 #define GE_LTE          0x17
+#define GE_GCLIP        0x1C
+#define GE_BCE          0x1D
+#define GE_TME          0x1E
+#define GE_FGE          0x1F
 #define GE_ABE          0x21
 #define GE_ATE          0x22
 #define GE_ZTE          0x23
 #define GE_STE          0x24
 #define GE_BOFFSET      0x2A
 #define GE_BONE         0x2B
+#define GE_MORPH0       0x2C
+#define GE_MORPH7       0x33
+#define GE_TMS          0x40
+#define GE_TMATRIX      0x41
 #define GE_ZSCALE       0x44
 #define GE_ZPOS         0x47
 #define GE_RNORM        0x51
@@ -116,17 +124,27 @@ static uint64_t ge_now_ns(void) {
 #define GE_CBP          0xB0
 #define GE_CBPH         0xB1
 #define GE_TSIZE0       0xB8
+#define GE_TMAP         0xC0
+#define GE_TPROJ        0xC1
 #define GE_TMODE        0xC2
 #define GE_TPSM         0xC3
 #define GE_CLOAD        0xC4
 #define GE_CMODE        0xC5
+#define GE_TFLT         0xC6
 #define GE_TWRAP        0xC7
 #define GE_TFUNC        0xC9
 #define GE_TEC          0xCA
+#define GE_TFLUSH       0xCB
+#define GE_TSYNC        0xCC
+#define GE_FFAR         0xCD
+#define GE_FDIST        0xCE
+#define GE_FCOL         0xCF
 #define GE_PSM          0xD2
 #define GE_CLEAR        0xD3
 #define GE_SCISSOR1     0xD4
 #define GE_SCISSOR2     0xD5
+#define GE_MINZ         0xD6
+#define GE_MAXZ         0xD7
 #define GE_ATST         0xDB
 #define GE_STST         0xDC
 #define GE_SOP          0xDD
@@ -189,12 +207,15 @@ static uint32_t g_zbp, g_zbw;
  * projection is 4x4. The viewport maps clip space into the GE's 4096-wide
  * drawing space, and the offset moves the screen's top-left within it. */
 static struct {
-    float world[12], view[12], proj[16], bone[8][12], wvp[16];
-    int   wi, vi, pi, bi, wvp_dirty;
+    float world[12], view[12], proj[16], bone[8][12], tmat[12], wv[12], wvp[16];
+    float morph[8];
+    int   wi, vi, pi, bi, ti, wvp_dirty;
+    int   tmap, tproj, tenv_u, tenv_v, gclip;
     float xscale, yscale, xpos, ypos;
     float offx, offy;                   /* pixels */
     float uscale, vscale, uoff, voff;
     float zscale, zpos;
+    float fog_far, fog_dist;
     uint64_t behind;                    /* vertices behind the eye */
 } g_xf;
 
@@ -210,8 +231,13 @@ static void xf_reset(void) {
     g_xf.world[0] = g_xf.world[4] = g_xf.world[8] = 1;
     g_xf.view[0] = g_xf.view[4] = g_xf.view[8] = 1;
     g_xf.proj[0] = g_xf.proj[5] = g_xf.proj[10] = g_xf.proj[15] = 1;
+    g_xf.tmat[0] = g_xf.tmat[4] = g_xf.tmat[8] = 1;
     for (int i = 0; i < 8; i++) g_xf.bone[i][0] = g_xf.bone[i][4] = g_xf.bone[i][8] = 1;
+    g_xf.morph[0] = 1.0f;
+    g_xf.tenv_u = 0;
+    g_xf.tenv_v = 1;
     g_xf.uscale = g_xf.vscale = 1;
+    g_xf.fog_far = 1.0f;
     g_xf.wvp_dirty = 1;
 }
 
@@ -223,6 +249,7 @@ static void update_wvp(void) {
             vw[j * 3 + r] = V[r] * W[j * 3] + V[3 + r] * W[j * 3 + 1] + V[6 + r] * W[j * 3 + 2];
     for (int r = 0; r < 3; r++)
         vw[9 + r] = V[r] * W[9] + V[3 + r] * W[10] + V[6 + r] * W[11] + V[9 + r];
+    memcpy(g_xf.wv, vw, sizeof vw);
     for (int j = 0; j < 3; j++)
         for (int r = 0; r < 4; r++)
             g_xf.wvp[j * 4 + r] = P[r] * vw[j * 3] + P[4 + r] * vw[j * 3 + 1] + P[8 + r] * vw[j * 3 + 2];
@@ -243,7 +270,9 @@ static int transform(const float p[3], float *sx, float *sy, float *sz, float c[
     const float *M = g_xf.wvp;
     for (int r = 0; r < 4; r++)
         c[r] = M[r] * p[0] + M[4 + r] * p[1] + M[8 + r] * p[2] + M[12 + r];
-    if (c[3] <= NEAR_EPS) return 0;
+    if (!(c[3] > NEAR_EPS) || !isfinite(c[0]) || !isfinite(c[1]) ||
+        !isfinite(c[2]) || !isfinite(c[3]))
+        return 0;
     const float invw = 1.0f / c[3];
     *sx = c[0] * invw * g_xf.xscale + g_xf.xpos - g_xf.offx;
     *sy = c[1] * invw * g_xf.yscale + g_xf.ypos - g_xf.offy;
@@ -390,6 +419,8 @@ void psp_ge_reset(void) {
     g_ds.sc_x1 = 479;
     g_ds.sc_y1 = 271;
     g_ds.zwrite = 1;
+    g_ds.minz = 0;
+    g_ds.maxz = 65535;
     memset(&g_lt, 0, sizeof g_lt);
     g_zbp = g_zbw = 0;
     xf_reset();
@@ -466,6 +497,7 @@ uint64_t psp_ge_finish_count(void)  { return g_ge.finishes; }
 #define VT_WEIGHT(v)       (((v) >> 9) & 3)
 #define VT_INDEX(v)        (((v) >> 11) & 3)
 #define VT_WEIGHT_COUNT(v) ((((v) >> 14) & 7) + 1)
+#define VT_MORPH_COUNT(v)  ((((v) >> 18) & 7) + 1)
 #define VT_THROUGH(v)      (((v) >> 23) & 1)
 
 
@@ -511,17 +543,11 @@ static int vertex_layout(uint32_t vtype, int *w_off, int *tex_off, int *col_off,
 }
 
 /* Skin position (and optional normal) across up to 8 4x3 bone matrices. */
-static void skin_vec3(uint32_t addr, uint32_t vtype, float pos[3], float nrm[3], int have_nrm) {
-    const int wt = (int)VT_WEIGHT(vtype);
-    const int wc = (int)VT_WEIGHT_COUNT(vtype);
+static void skin_vec3_weights(const float weights[8], int wc, float pos[3],
+                              float nrm[3], int have_nrm) {
     float sp[3] = { 0, 0, 0 }, sn[3] = { 0, 0, 0 };
     for (int i = 0; i < wc; i++) {
-        float w;
-        switch (wt) {
-        case 1:  w = (float)psp_read8(addr + (uint32_t)i) / 128.0f; break;
-        case 2:  w = (float)psp_read16(addr + (uint32_t)i * 2u) / 32768.0f; break;
-        default: w = psp_read_f32(addr + (uint32_t)i * 4u); break;
-        }
+        const float w = weights[i];
         if (w == 0.0f) continue;
         const float *B = g_xf.bone[i];
         for (int r = 0; r < 3; r++) {
@@ -532,6 +558,18 @@ static void skin_vec3(uint32_t addr, uint32_t vtype, float pos[3], float nrm[3],
     }
     for (int r = 0; r < 3; r++) pos[r] = sp[r];
     if (have_nrm) for (int r = 0; r < 3; r++) nrm[r] = sn[r];
+}
+
+static void read_weights(uint32_t addr, uint32_t vtype, float out[8]) {
+    const int wt = (int)VT_WEIGHT(vtype);
+    const int wc = (int)VT_WEIGHT_COUNT(vtype);
+    for (int i = 0; i < wc; i++) {
+        switch (wt) {
+        case 1:  out[i] = (float)psp_read8(addr + (uint32_t)i) / 128.0f; break;
+        case 2:  out[i] = (float)psp_read16(addr + (uint32_t)i * 2u) / 32768.0f; break;
+        default: out[i] = psp_read_f32(addr + (uint32_t)i * 4u); break;
+        }
+    }
 }
 
 /* Three components of 8 or 16 bits or float, as fixed point unless `raw`. */
@@ -551,45 +589,105 @@ static void read3(uint32_t a, int fmt, int raw, float v[3]) {
     }
 }
 
-static int read_vertex(uint32_t addr, uint32_t vtype, int w_off, int tex_off,
-                       int col_off, int nrm_off, int pos_off, psp_vertex *out) {
-    float pos[3];
-    /* Through mode reads 8/16-bit values as integers; transformed mode reads
-     * them as fixed point, signed for positions. */
-    const int through = (int)VT_THROUGH(vtype);
-    out->rgba = g_material;
-    if (col_off >= 0) {
-        if (VT_COLOR(vtype) == 7)
-            out->rgba = psp_read32(addr + (uint32_t)col_off);
-        else    /* 4, 5, 6: 565, 5551, 4444 -- the texture formats, numbered from 4 */
-            out->rgba = psp_color_expand(psp_read16(addr + (uint32_t)col_off),
-                                         (int)VT_COLOR(vtype) - 4);
-    }
+static uint32_t read_vertex_color(uint32_t addr, uint32_t vtype) {
+    if (VT_COLOR(vtype) == 7) return psp_read32(addr);
+    return psp_color_expand(psp_read16(addr), (int)VT_COLOR(vtype) - 4);
+}
 
-    out->u = out->v = 0;
-    if (tex_off >= 0) {
-        uint32_t t = addr + (uint32_t)tex_off;
-        switch (VT_TEX(vtype)) {
-        case 1: out->u = psp_read8(t);  out->v = psp_read8(t + 1);
-                if (!through) { out->u /= 128.0f; out->v /= 128.0f; }
-                break;
-        case 2: out->u = psp_read16(t); out->v = psp_read16(t + 2);
-                if (!through) { out->u /= 32768.0f; out->v /= 32768.0f; }
-                break;
-        default: out->u = psp_read_f32(t); out->v = psp_read_f32(t + 4); break;
-        }
-        if (!through) {     /* normalised, scaled, then in texels */
-            out->u = (out->u * g_xf.uscale + g_xf.uoff) * (float)g_ds.tex_w;
-            out->v = (out->v * g_xf.vscale + g_xf.voff) * (float)g_ds.tex_h;
-        }
+static void read_vertex_uv(uint32_t addr, uint32_t vtype, int through, float *u, float *v) {
+    switch (VT_TEX(vtype)) {
+    case 1:
+        *u = psp_read8(addr);
+        *v = psp_read8(addr + 1);
+        if (!through) { *u /= 128.0f; *v /= 128.0f; }
+        break;
+    case 2:
+        *u = psp_read16(addr);
+        *v = psp_read16(addr + 2);
+        if (!through) { *u /= 32768.0f; *v /= 32768.0f; }
+        break;
+    default:
+        *u = psp_read_f32(addr);
+        *v = psp_read_f32(addr + 4);
+        break;
     }
+}
 
+static int read_vertex(uint32_t addr, uint32_t vtype, int sub_stride, int morph_count,
+                       int w_off, int tex_off, int col_off, int nrm_off, int pos_off,
+                       psp_vertex *out) {
     if (!VT_POS(vtype)) return 0;
-    read3(addr + (uint32_t)pos_off, (int)VT_POS(vtype), through, pos);
+    const int through = (int)VT_THROUGH(vtype);
+    const int need_nrm = !through && nrm_off >= 0 &&
+                         (g_lt.enable || g_xf.tmap == 2 ||
+                          (g_xf.tmap == 1 && (g_xf.tproj == 2 || g_xf.tproj == 3)));
+
+    float pos[3] = { 0, 0, 0 };
+    float n[3] = { 0, 0, 1 };
+    float weights[8] = { 0 };
+    float raw_u = 0.0f, raw_v = 0.0f;
+    uint32_t col = g_material;
+
+    if (morph_count <= 1) {
+        if (col_off >= 0) col = read_vertex_color(addr + (uint32_t)col_off, vtype);
+        if (tex_off >= 0) read_vertex_uv(addr + (uint32_t)tex_off, vtype, through, &raw_u, &raw_v);
+        read3(addr + (uint32_t)pos_off, (int)VT_POS(vtype), through, pos);
+        if (need_nrm) read3(addr + (uint32_t)nrm_off, (int)VT_NORMAL(vtype), 0, n);
+        if (w_off >= 0 && !through) read_weights(addr + (uint32_t)w_off, vtype, weights);
+    } else {
+        float cacc[4] = { 0, 0, 0, 0 };
+        float nacc[3] = { 0, 0, 0 };
+        const int wc = (int)VT_WEIGHT_COUNT(vtype);
+        for (int m = 0; m < morph_count; m++) {
+            const float mw = g_xf.morph[m];
+            const uint32_t ma = addr + (uint32_t)m * (uint32_t)sub_stride;
+            float mp[3];
+            read3(ma + (uint32_t)pos_off, (int)VT_POS(vtype), through, mp);
+            for (int r = 0; r < 3; r++) pos[r] += mw * mp[r];
+            if (need_nrm) {
+                float mn[3];
+                read3(ma + (uint32_t)nrm_off, (int)VT_NORMAL(vtype), 0, mn);
+                for (int r = 0; r < 3; r++) nacc[r] += mw * mn[r];
+            }
+            if (tex_off >= 0) {
+                float mu = 0.0f, mv = 0.0f;
+                read_vertex_uv(ma + (uint32_t)tex_off, vtype, through, &mu, &mv);
+                raw_u += mw * mu;
+                raw_v += mw * mv;
+            }
+            if (col_off >= 0) {
+                uint32_t mc = read_vertex_color(ma + (uint32_t)col_off, vtype);
+                for (int ch = 0; ch < 4; ch++)
+                    cacc[ch] += mw * (float)((mc >> (8 * ch)) & 0xFFu);
+            }
+            if (w_off >= 0 && !through) {
+                float lw[8];
+                read_weights(ma + (uint32_t)w_off, vtype, lw);
+                for (int i = 0; i < wc; i++) weights[i] += mw * lw[i];
+            }
+        }
+        if (need_nrm) for (int r = 0; r < 3; r++) n[r] = nacc[r];
+        if (col_off >= 0) {
+            col = 0;
+            for (int ch = 0; ch < 4; ch++) {
+                float v = cacc[ch];
+                if (v < 0.0f) v = 0.0f;
+                if (v > 255.0f) v = 255.0f;
+                col |= ((uint32_t)(v + 0.5f)) << (8 * ch);
+            }
+        }
+    }
+
+    out->rgba = col;
     out->behind = 0;
-    out->clip[0] = out->clip[1] = out->clip[2] = 0;
-    out->clip[3] = 1;
+    out->clip[0] = out->clip[1] = out->clip[2] = 0.0f;
+    out->clip[3] = 1.0f;
+    out->uv_q = 1.0f;
+    out->fog = 0.0f;
+
     if (through) {
+        out->u = raw_u;
+        out->v = raw_v;
         /* Through mode's depth is an unsigned 16-bit value. */
         out->fx = pos[0];
         out->fy = pos[1];
@@ -598,15 +696,75 @@ static int read_vertex(uint32_t addr, uint32_t vtype, int w_off, int tex_off,
         out->z = VT_POS(vtype) == 2 ? (float)psp_read16(addr + (uint32_t)pos_off + 4) : pos[2];
         return 1;
     }
-    float n[3] = { 0, 0, 1 };
-    const int have_nrm = g_lt.enable && nrm_off >= 0;
-    if (have_nrm) read3(addr + (uint32_t)nrm_off, (int)VT_NORMAL(vtype), 0, n);
-    if (w_off >= 0) skin_vec3(addr + (uint32_t)w_off, vtype, pos, n, have_nrm);
+
+    if (w_off >= 0) skin_vec3_weights(weights, (int)VT_WEIGHT_COUNT(vtype), pos, n, need_nrm);
     if (g_lt.enable) out->rgba = light_vertex(pos, n, out->rgba);
+
+    if (g_xf.tmap == 1) {
+        float src[3] = { 0, 0, 0 };
+        if (g_xf.tproj == 0) {
+            src[0] = pos[0]; src[1] = pos[1]; src[2] = pos[2];
+        } else if (g_xf.tproj == 1) {
+            src[0] = raw_u; src[1] = raw_v; src[2] = 0.0f;
+        } else if (g_xf.tproj == 2) {
+            src[0] = n[0]; src[1] = n[1]; src[2] = n[2];
+            norm3(src);
+        } else {
+            src[0] = n[0]; src[1] = n[1]; src[2] = n[2];
+        }
+        const float *T = g_xf.tmat;
+        const float tx = T[0] * src[0] + T[3] * src[1] + T[6] * src[2] + T[9];
+        const float ty = T[1] * src[0] + T[4] * src[1] + T[7] * src[2] + T[10];
+        const float tq = T[2] * src[0] + T[5] * src[1] + T[8] * src[2] + T[11];
+        const float q_eff = (fabsf(tq) > 1e-6f) ? tq : 1.0f;
+        out->uv_q = q_eff;
+        out->u = (tx * g_xf.uscale + g_xf.uoff * q_eff) * (float)g_ds.tex_w;
+        out->v = (ty * g_xf.vscale + g_xf.voff * q_eff) * (float)g_ds.tex_h;
+    } else if (g_xf.tmap == 2) {
+        const float *W = g_xf.world;
+        float wn[3];
+        for (int r = 0; r < 3; r++)
+            wn[r] = W[r] * n[0] + W[3 + r] * n[1] + W[6 + r] * n[2];
+        if (g_lt.rnorm) for (int r = 0; r < 3; r++) wn[r] = -wn[r];
+        norm3(wn);
+        float Lu[3] = { g_lt.pos[g_xf.tenv_u][0], g_lt.pos[g_xf.tenv_u][1], g_lt.pos[g_xf.tenv_u][2] };
+        float Lv[3] = { g_lt.pos[g_xf.tenv_v][0], g_lt.pos[g_xf.tenv_v][1], g_lt.pos[g_xf.tenv_v][2] };
+        norm3(Lu);
+        norm3(Lv);
+        const float eu = (wn[0] * Lu[0] + wn[1] * Lu[1] + wn[2] * Lu[2]) * 0.5f + 0.5f;
+        const float ev = (wn[0] * Lv[0] + wn[1] * Lv[1] + wn[2] * Lv[2]) * 0.5f + 0.5f;
+        out->u = (eu * g_xf.uscale + g_xf.uoff) * (float)g_ds.tex_w;
+        out->v = (ev * g_xf.vscale + g_xf.voff) * (float)g_ds.tex_h;
+    } else if (tex_off >= 0) {
+        out->u = (raw_u * g_xf.uscale + g_xf.uoff) * (float)g_ds.tex_w;
+        out->v = (raw_v * g_xf.vscale + g_xf.voff) * (float)g_ds.tex_h;
+    } else {
+        out->u = 0.0f;
+        out->v = 0.0f;
+    }
+
+    if (g_ds.fog_enable) {
+        if (g_xf.wvp_dirty) update_wvp();
+        const float ez = g_xf.wv[2] * pos[0] + g_xf.wv[5] * pos[1] +
+                         g_xf.wv[8] * pos[2] + g_xf.wv[11];
+        float ff = 1.0f - (g_xf.fog_far + ez) * g_xf.fog_dist;
+        if (ff < 0.0f) ff = 0.0f;
+        if (ff > 1.0f) ff = 1.0f;
+        out->fog = ff;
+    }
+
     float sx, sy, sz;
-    if (!transform(pos, &sx, &sy, &sz, out->clip)) { out->behind = 1; g_xf.behind++; return 1; }
+    if (!transform(pos, &sx, &sy, &sz, out->clip)) {
+        out->fx = out->fy = out->z = 0.0f;
+        out->x = out->y = 0;
+        out->behind = 1;
+        g_xf.behind++;
+        return 1;
+    }
     out->fx = sx;
     out->fy = sy;
+    if (sx < -16384.0f) sx = -16384.0f; else if (sx > 16384.0f) sx = 16384.0f;
+    if (sy < -16384.0f) sy = -16384.0f; else if (sy > 16384.0f) sy = 16384.0f;
     out->x = (int)floorf(sx);
     out->y = (int)floorf(sy);
     out->z = sz;
@@ -641,6 +799,8 @@ static psp_vertex clip_lerp(const psp_vertex *a, const psp_vertex *b, float t) {
     }
     o.u = a->u + t * (b->u - a->u);
     o.v = a->v + t * (b->v - a->v);
+    o.uv_q = a->uv_q + t * (b->uv_q - a->uv_q);
+    o.fog = a->fog + t * (b->fog - a->fog);
     o.behind = 0;
     return o;
 }
@@ -695,8 +855,10 @@ static void draw_prim(uint32_t type, uint32_t count) {
     if (!g_ge.vaddr) { g_unsupported += count; return; }
 
     int w_off = -1, tex_off = -1, col_off = -1, nrm_off = -1, pos_off = 0;
-    int stride = vertex_layout(g_ge.vtype, &w_off, &tex_off, &col_off, &nrm_off, &pos_off);
-    if (!stride) { g_unsupported += count; return; }
+    const int sub_stride = vertex_layout(g_ge.vtype, &w_off, &tex_off, &col_off, &nrm_off, &pos_off);
+    if (!sub_stride) { g_unsupported += count; return; }
+    const int morph_count = (int)VT_MORPH_COUNT(g_ge.vtype);
+    const int stride = sub_stride * morph_count;
 
     /* Indexed: the vertices are vaddr[index[i]], with 8- or 16-bit indices.
      * Format decoding stays here rather than in each backend: the stride
@@ -723,11 +885,13 @@ static void draw_prim(uint32_t type, uint32_t count) {
             const uint32_t slot = idx & 255u;
             if (vcache[slot].idx == idx) { v[n] = vcache[slot].v; continue; }
             if (!read_vertex(g_ge.vaddr + idx * (uint32_t)stride, g_ge.vtype,
+                             sub_stride, morph_count,
                              w_off, tex_off, col_off, nrm_off, pos_off, &v[n])) break;
             vcache[slot].idx = idx;
             vcache[slot].v = v[n];
         } else {
             if (!read_vertex(g_ge.vaddr + idx * (uint32_t)stride, g_ge.vtype,
+                             sub_stride, morph_count,
                              w_off, tex_off, col_off, nrm_off, pos_off, &v[n])) break;
         }
     }
@@ -744,13 +908,19 @@ static void draw_prim(uint32_t type, uint32_t count) {
                     (double)v[k].z, v[k].rgba, v[k].u, v[k].v, psp_tex_fetch(&g_ds, (int)v[k].u, (int)v[k].v));
     }
     if (!n) return;
-    int need_clip = 0;
+    int any_behind = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        if (v[k].behind) { any_behind = 1; break; }
+    }
+    if (!any_behind) {
+        psp_render_current()->draw((int)type, v, (int)n, &g_ds);
+        return;
+    }
+
+    enum { CLIP_BATCH_CAP = 65536 * 2 };
+    static psp_vertex clip_buf[CLIP_BATCH_CAP];
     if (type == PSP_PRIM_TRIANGLES || type == PSP_PRIM_TRIANGLE_STRIP ||
-        type == PSP_PRIM_TRIANGLE_FAN)
-        for (uint32_t k = 0; k < n; k++) if (v[k].behind) { need_clip = 1; break; }
-    if (need_clip) {
-        enum { CLIP_BATCH_CAP = 65536 * 2 };
-        static psp_vertex clip_buf[CLIP_BATCH_CAP];
+        type == PSP_PRIM_TRIANGLE_FAN) {
         static psp_vertex out[4];
         int cn = 0;
         const uint32_t step = (type == PSP_PRIM_TRIANGLES) ? 3u : 1u;
@@ -782,8 +952,54 @@ static void draw_prim(uint32_t type, uint32_t count) {
         }
         if (cn > 0)
             psp_render_current()->draw(PSP_PRIM_TRIANGLES, clip_buf, cn, &g_ds);
-    } else {
-        psp_render_current()->draw((int)type, v, (int)n, &g_ds);
+    } else if (type == PSP_PRIM_SPRITES) {
+        int cn = 0;
+        for (uint32_t i = 0; i + 1 < n; i += 2u) {
+            if (v[i].behind || v[i + 1].behind) continue;
+            if (cn + 2 > CLIP_BATCH_CAP) {
+                psp_render_current()->draw(PSP_PRIM_SPRITES, clip_buf, cn, &g_ds);
+                cn = 0;
+            }
+            clip_buf[cn++] = v[i];
+            clip_buf[cn++] = v[i + 1];
+        }
+        if (cn > 0)
+            psp_render_current()->draw(PSP_PRIM_SPRITES, clip_buf, cn, &g_ds);
+    } else if (type == PSP_PRIM_POINTS) {
+        int cn = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            if (v[i].behind) continue;
+            if (cn + 1 > CLIP_BATCH_CAP) {
+                psp_render_current()->draw(PSP_PRIM_POINTS, clip_buf, cn, &g_ds);
+                cn = 0;
+            }
+            clip_buf[cn++] = v[i];
+        }
+        if (cn > 0)
+            psp_render_current()->draw(PSP_PRIM_POINTS, clip_buf, cn, &g_ds);
+    } else if (type == PSP_PRIM_LINES || type == PSP_PRIM_LINE_STRIP) {
+        int cn = 0;
+        const uint32_t step = (type == PSP_PRIM_LINES) ? 2u : 1u;
+        for (uint32_t i = 0; i + 1 < n; i += step) {
+            psp_vertex a = v[i], b = v[i + 1];
+            const int ia = a.clip[3] > NEAR_EPS, ib = b.clip[3] > NEAR_EPS;
+            if (!ia && !ib) continue;
+            if (ia != ib) {
+                const float t = (NEAR_EPS - a.clip[3]) / (b.clip[3] - a.clip[3]);
+                psp_vertex mid = clip_lerp(&a, &b, t);
+                clip_project(&mid);
+                if (!ia) a = mid;
+                else     b = mid;
+            }
+            if (cn + 2 > CLIP_BATCH_CAP) {
+                psp_render_current()->draw(PSP_PRIM_LINES, clip_buf, cn, &g_ds);
+                cn = 0;
+            }
+            clip_buf[cn++] = a;
+            clip_buf[cn++] = b;
+        }
+        if (cn > 0)
+            psp_render_current()->draw(PSP_PRIM_LINES, clip_buf, cn, &g_ds);
     }
 }
 
@@ -917,14 +1133,21 @@ static void run_list(ge_queue *q) {
         case GE_OFFSETX: g_xf.offx = (float)(arg & 0xFFFF) / 16.0f; break;   /* 12.4 */
         case GE_OFFSETY: g_xf.offy = (float)(arg & 0xFFFF) / 16.0f; break;
 
-        case GE_TME:   g_ds.tex_enable = arg & 1; break;
-        case GE_BCE:   g_ds.cull = arg & 1; break;
-        case GE_FFACE: g_ds.cull_ccw = arg & 1; break;
-        case GE_ABE:   g_ds.blend = arg & 1; break;
-        case GE_ATE:   g_ds.atest = arg & 1; break;
-        case GE_STE:   g_ds.stest = arg & 1; break;
+        case GE_TME:    g_ds.tex_enable = arg & 1; break;
+        case GE_FGE:    g_ds.fog_enable = arg & 1; break;
+        case GE_GCLIP:  g_xf.gclip = arg & 1; break;
+        case GE_REGION1:
+        case GE_REGION2:
+            break;
+        case GE_BCE:    g_ds.cull = arg & 1; break;
+        case GE_FFACE:  g_ds.cull_ccw = arg & 1; break;
+        case GE_ABE:    g_ds.blend = arg & 1; break;
+        case GE_ATE:    g_ds.atest = arg & 1; break;
+        case GE_STE:    g_ds.stest = arg & 1; break;
         case GE_BOFFSET: g_xf.bi = (int)(arg & 0x7Fu); break;
-        case GE_BONE:  if (g_xf.bi < 96) { g_xf.bone[g_xf.bi / 12][g_xf.bi % 12] = f24(arg); g_xf.bi++; } break;
+        case GE_BONE:   if (g_xf.bi < 96) { g_xf.bone[g_xf.bi / 12][g_xf.bi % 12] = f24(arg); g_xf.bi++; } break;
+        case GE_TMS:    g_xf.ti = (int)(arg & 0xFu); break;
+        case GE_TMATRIX: if (g_xf.ti < 12) g_xf.tmat[g_xf.ti++] = f24(arg); break;
         case GE_SHADE: g_ds.gouraud = arg & 1; break;
         case GE_AMC:   g_material = (g_material & 0xFF000000u) | arg; break;
         case GE_AMA:   g_material = (g_material & 0x00FFFFFFu) | ((arg & 0xFF) << 24); break;
@@ -963,8 +1186,23 @@ static void run_list(ge_queue *q) {
             g_ds.tex_w = 1 << (arg & 0xF);
             g_ds.tex_h = 1 << ((arg >> 8) & 0xF);
             break;
+        case GE_TMAP:
+            g_xf.tmap = (int)(arg & 3u);
+            g_xf.tproj = (int)((arg >> 8) & 3u);
+            break;
+        case GE_TPROJ:
+            g_xf.tenv_u = (int)(arg & 3u);
+            g_xf.tenv_v = (int)((arg >> 8) & 3u);
+            break;
         case GE_TMODE: g_ds.tex_swizzle = arg & 1; break;
         case GE_TPSM:  g_ds.tex_fmt = (int)(arg & 0xF); break;
+        case GE_TFLT:
+        case GE_TFLUSH:
+        case GE_TSYNC:
+            break;
+        case GE_FFAR:  g_xf.fog_far = f24(arg); break;
+        case GE_FDIST: g_xf.fog_dist = f24(arg); break;
+        case GE_FCOL:  g_ds.fog_col = arg & 0x00FFFFFFu; break;
         case GE_TWRAP:
             g_ds.tex_clamp_u = arg & 1;
             g_ds.tex_clamp_v = (arg >> 8) & 1;
@@ -1001,6 +1239,8 @@ static void run_list(ge_queue *q) {
             g_ds.sc_x1 = (int)(arg & 0x3FF);
             g_ds.sc_y1 = (int)((arg >> 10) & 0x3FF);
             break;
+        case GE_MINZ: g_ds.minz = (int)(arg & 0xFFFFu); break;
+        case GE_MAXZ: g_ds.maxz = (int)(arg & 0xFFFFu); break;
 
         case GE_ATST:
             g_ds.atest_func = (int)(arg & 7);
@@ -1031,6 +1271,10 @@ static void run_list(ge_queue *q) {
         case GE_IADDR: g_ge.iaddr = ge_rel_addr(q, arg); break;
 
         default:
+            if (cmd >= GE_MORPH0 && cmd <= GE_MORPH7) {
+                g_xf.morph[cmd - GE_MORPH0] = f24(arg);
+                break;
+            }
             if (light_cmd(cmd, arg)) break;
             /* A real state command we do not decode individually. Counted --
              * and, for the first few, named. "240 commands not individually

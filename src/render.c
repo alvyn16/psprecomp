@@ -16,6 +16,7 @@
 #include "psprecomp/render.h"
 #include "psprecomp/mem.h"
 
+#include <math.h>
 #include <string.h>
 
 /* ---- shared target state ------------------------------------------------- */
@@ -406,9 +407,20 @@ static void fb_write_stencil(const render_ctx *ctx, int x, int y, uint32_t at,
     fb_write_fast(ctx, x, y, at, out);
 }
 
+static uint32_t fog_mix(uint32_t c, uint32_t fc, float f) {
+    if (f <= 0.0f) return c;
+    if (f >= 1.0f) return (c & 0xFF000000u) | (fc & 0x00FFFFFFu);
+    const float inv = 1.0f - f;
+    const int r = (int)((float)R(c) * inv + (float)R(fc) * f + 0.5f);
+    const int g = (int)((float)G(c) * inv + (float)G(fc) * f + 0.5f);
+    const int b = (int)((float)B(c) * inv + (float)B(fc) * f + 0.5f);
+    return (c & 0xFF000000u) | ((uint32_t)(r & 0xFF)) |
+           ((uint32_t)(g & 0xFF) << 8) | ((uint32_t)(b & 0xFF) << 16);
+}
+
 /* One fragment through the pipeline (coordinates already clamped to screen + scissor). */
 static void fragment_fast(render_ctx *ctx, const psp_draw_state *st, int x, int y,
-                          uint32_t c, float u, float v, float zf) {
+                          uint32_t c, float u, float v, float zf, float fog) {
     const uint32_t at = ctx->fb_base ? 0u : g_fb_addr + (uint32_t)(y * (int)g_fb_stride + x) * ctx->bytes;
     const int z = zf < 0.0f ? 0 : (zf > 65535.0f ? 65535 : (int)(zf + 0.5f));
     const uint32_t zat = (!ctx->have_z || ctx->z_base) ? 0u : st->zaddr + (uint32_t)(y * st->zbw + x) * 2u;
@@ -489,6 +501,7 @@ static void fragment_fast(render_ctx *ctx, const psp_draw_state *st, int x, int 
         }
     }
 
+    if (st->fog_enable) c = fog_mix(c, st->fog_col, fog);
     if (st->blend) {
         if (!have_fb) { fb = fb_read_fast(ctx, x, y, at); have_fb = 1; }
         c = blend(st, c, fb);
@@ -629,10 +642,16 @@ static void sw_tri(render_ctx *ctx, const psp_vertex *a, const psp_vertex *b,
                            (int)(ab * la + bb * lb + cb * lc + 0.5f),
                            (int)(aa * la + ba * lb + ca * lc + 0.5f));
             }
+            const float qa = a->uv_q != 0.0f ? a->uv_q : 1.0f;
+            const float qb = b->uv_q != 0.0f ? b->uv_q : 1.0f;
+            const float qc = c->uv_q != 0.0f ? c->uv_q : 1.0f;
+            const float lq = qa * la + qb * lb + qc * lc;
+            const float invq = (lq != 1.0f && fabsf(lq) > 1e-6f) ? (1.0f / lq) : 1.0f;
             fragment_fast(ctx, st, x, y, col,
-                          a->u * la + b->u * lb + c->u * lc,
-                          a->v * la + b->v * lb + c->v * lc,
-                          a->z * la + b->z * lb + c->z * lc);
+                          (a->u * la + b->u * lb + c->u * lc) * invq,
+                          (a->v * la + b->v * lb + c->v * lc) * invq,
+                          a->z * la + b->z * lb + c->z * lc,
+                          a->fog * la + b->fog * lb + c->fog * lc);
         }
     }
 }
@@ -642,7 +661,7 @@ static void sw_tri(render_ctx *ctx, const psp_vertex *a, const psp_vertex *b,
  * so adjacent sprites tile without overlapping. */
 static void sw_sprite(render_ctx *ctx, const psp_vertex *a, const psp_vertex *b,
                       const psp_draw_state *st) {
-    if (!g_fb_addr || !g_fb_stride) return;
+    if (!g_fb_addr || !g_fb_stride || a->behind || b->behind) return;
     int x0 = a->x < b->x ? a->x : b->x, x1 = a->x > b->x ? a->x : b->x;
     int y0 = a->y < b->y ? a->y : b->y, y1 = a->y > b->y ? a->y : b->y;
     if (x0 == x1 || y0 == y1) return;
@@ -677,7 +696,7 @@ static void sw_sprite(render_ctx *ctx, const psp_vertex *a, const psp_vertex *b,
                     g_pixels += (uint64_t)span;
                 } else {
                     for (int x = cx0; x < cx1; x++)
-                        fragment_fast(ctx, st, x, y, clear_c, 0, 0, b->z);
+                        fragment_fast(ctx, st, x, y, clear_c, 0, 0, b->z, 0.0f);
                 }
             }
         }
@@ -689,7 +708,7 @@ static void sw_sprite(render_ctx *ctx, const psp_vertex *a, const psp_vertex *b,
     for (int y = cy0; y < cy1; y++) {
         const float tv = a->v + ((float)(y - a->y) + 0.5f) * dv;
         for (int x = cx0; x < cx1; x++)
-            fragment_fast(ctx, st, x, y, b->rgba, a->u + ((float)(x - a->x) + 0.5f) * du, tv, b->z);
+            fragment_fast(ctx, st, x, y, b->rgba, a->u + ((float)(x - a->x) + 0.5f) * du, tv, b->z, 0.0f);
     }
 }
 

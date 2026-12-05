@@ -48,6 +48,7 @@ typedef struct {
     float z, w;
     float r, g, b, a;
     float u, v;
+    float q, fog;
 } gl_vert;
 
 typedef struct {
@@ -59,6 +60,7 @@ typedef struct {
     GLuint   color_tex;
     GLuint   ds_rbo;
     int      has_draws;
+    int      ever_drawn;
 } gl_fbo;
 
 typedef struct {
@@ -226,6 +228,10 @@ static GLint u_atest      = -1;
 static GLint u_atest_func = -1;
 static GLint u_atest_ref  = -1;
 static GLint u_atest_mask = -1;
+static GLint u_fog_enable = -1;
+static GLint u_fog_col    = -1;
+static GLint u_z_clip     = -1;
+static GLint u_z_bounds   = -1;
 static GLint u_tex        = -1;
 
 static gl_fbo       g_fbos[MAX_FBOS];
@@ -289,6 +295,10 @@ typedef struct {
     int       u_tw, u_th, u_tex_func, u_tex_alpha, u_tex_double;
     uint32_t  u_tex_env;
     int       u_atest, u_atest_func, u_atest_ref, u_atest_mask;
+    int       u_fog_enable;
+    uint32_t  u_fog_col;
+    int       depth_clamp_on;
+    int       z_clip_on, u_z_clip, u_minz, u_maxz;
 } gl_state_shadow;
 
 static gl_state_shadow g_sc;
@@ -408,24 +418,37 @@ static const char *VS_SRC =
     "layout(location = 2) in vec4 a_col;\n"
     "layout(location = 3) in vec2 a_uv;\n"
     "layout(location = 4) in float a_w;\n"
+    "layout(location = 5) in vec2 a_qf;\n"
+    "uniform int u_z_clip;\n"
+    "uniform vec2 u_z_bounds;\n"
     "flat out vec4 v_flat;\n"
     "out vec4 v_smooth;\n"
-    "out vec2 v_uv;\n"
+    "out vec3 v_uvq;\n"
+    "out float v_fog;\n"
     "void main() {\n"
     "    float nx = a_pos.x * (2.0 / 480.0) - 1.0;\n"
     "    float ny = a_pos.y * (2.0 / 272.0) - 1.0;\n"
-    "    float nz = a_z * (2.0 / 65535.0) - 1.0;\n"
+    "    float nz = (a_z / 32767.5) - 1.0;\n"
     "    gl_Position = vec4(nx * a_w, ny * a_w, nz * a_w, a_w);\n"
+    "    if (u_z_clip != 0) {\n"
+    "        gl_ClipDistance[0] = (a_z - u_z_bounds.x) * a_w;\n"
+    "        gl_ClipDistance[1] = (u_z_bounds.y - a_z) * a_w;\n"
+    "    } else {\n"
+    "        gl_ClipDistance[0] = 1.0;\n"
+    "        gl_ClipDistance[1] = 1.0;\n"
+    "    }\n"
     "    v_flat = a_col;\n"
     "    v_smooth = a_col;\n"
-    "    v_uv = a_uv;\n"
+    "    v_uvq = vec3(a_uv, a_qf.x);\n"
+    "    v_fog = a_qf.y;\n"
     "}\n";
 
 static const char *FS_SRC =
     "#version 330 core\n"
     "flat in vec4 v_flat;\n"
     "in vec4 v_smooth;\n"
-    "in vec2 v_uv;\n"
+    "in vec3 v_uvq;\n"
+    "in float v_fog;\n"
     "out vec4 o_col;\n"
     "uniform sampler2D u_tex;\n"
     "uniform int u_tex_enable;\n"
@@ -440,11 +463,14 @@ static const char *FS_SRC =
     "uniform int u_atest_func;\n"
     "uniform int u_atest_ref;\n"
     "uniform int u_atest_mask;\n"
+    "uniform int u_fog_enable;\n"
+    "uniform vec4 u_fog_col;\n"
     "void main() {\n"
     "    vec4 c = (u_clear_mode != 0 || u_gouraud == 0) ? v_flat : v_smooth;\n"
     "    if (u_clear_mode == 0) {\n"
     "        if (u_tex_enable != 0) {\n"
-    "            vec4 t = texture(u_tex, v_uv / u_tex_size);\n"
+    "            vec2 tuv = v_uvq.xy / (abs(v_uvq.z) > 1e-6 ? v_uvq.z : 1.0);\n"
+    "            vec4 t = texture(u_tex, tuv / u_tex_size);\n"
     "            vec3 rgb;\n"
     "            float a = (u_tex_alpha != 0) ? (t.a * c.a) : c.a;\n"
     "            if (u_tex_func == 0) {\n"
@@ -461,6 +487,9 @@ static const char *FS_SRC =
     "                rgb = t.rgb + c.rgb;\n"
     "            }\n"
     "            c = vec4(clamp(rgb * u_tex_double, 0.0, 1.0), clamp(a, 0.0, 1.0));\n"
+    "        }\n"
+    "        if (u_fog_enable != 0) {\n"
+    "            c.rgb = mix(c.rgb, u_fog_col.rgb, clamp(v_fog, 0.0, 1.0));\n"
     "        }\n"
     "        if (u_atest != 0) {\n"
     "            int ia = int(round(clamp(c.a, 0.0, 1.0) * 255.0)) & u_atest_mask;\n"
@@ -533,6 +562,10 @@ static int build_program(void) {
     u_atest_func = g_gl.GetUniformLocation(p, "u_atest_func");
     u_atest_ref  = g_gl.GetUniformLocation(p, "u_atest_ref");
     u_atest_mask = g_gl.GetUniformLocation(p, "u_atest_mask");
+    u_fog_enable = g_gl.GetUniformLocation(p, "u_fog_enable");
+    u_fog_col    = g_gl.GetUniformLocation(p, "u_fog_col");
+    u_z_clip     = g_gl.GetUniformLocation(p, "u_z_clip");
+    u_z_bounds   = g_gl.GetUniformLocation(p, "u_z_bounds");
     u_tex        = g_gl.GetUniformLocation(p, "u_tex");
     return 0;
 }
@@ -700,6 +733,7 @@ static gl_fbo *get_or_create_fbo(uint32_t addr, int stride, int fmt) {
     f->fmt = fmt;
     f->scale = g_scale;
     f->has_draws = 0;
+    f->ever_drawn = 0;
     return f;
 }
 
@@ -741,12 +775,18 @@ static uint64_t hash_texture(const psp_draw_state *st) {
                         ((uint64_t)st->clut_shift << 16) |
                         ((uint64_t)st->clut_mask << 8) |
                         (uint64_t)st->clut_start);
-        const size_t clut_bytes = (fmt == PSP_TPSM_T4) ? 64u : 512u;
-        const uint8_t *cb = st->clut + (size_t)(st->clut_start * 16) * (st->clut_fmt == 3 ? 4u : 2u);
-        for (size_t i = 0; i + 4u <= clut_bytes; i += 4u) {
-            uint32_t w;
-            memcpy(&w, cb + i, 4);
-            h = fnv_step(h, w);
+        const size_t ebpp = (st->clut_fmt == 3) ? 4u : 2u;
+        const size_t coff = (size_t)(st->clut_start & 0x1Fu) * 16u * ebpp;
+        const size_t entries = (fmt == PSP_TPSM_T4) ? 16u : 256u;
+        size_t clut_bytes = entries * ebpp;
+        if (coff < 1024u) {
+            if (coff + clut_bytes > 1024u) clut_bytes = 1024u - coff;
+            const uint8_t *cb = st->clut + coff;
+            for (size_t i = 0; i + 4u <= clut_bytes; i += 4u) {
+                uint32_t w;
+                memcpy(&w, cb + i, 4);
+                h = fnv_step(h, w);
+            }
         }
     }
     return h;
@@ -784,7 +824,7 @@ static GLuint get_texture_hashed(const psp_draw_state *st, int *out_w, int *out_
     const uint32_t cur = norm_vram_addr(g_cur_fb_addr);
     if (ta >= PSP_VRAM_BASE && ta < PSP_VRAM_BASE + PSP_VRAM_SIZE && ta != cur) {
         gl_fbo *rt = find_fbo(ta);
-        if (rt && rt->has_draws) {
+        if (rt && rt->ever_drawn) {
             const GLint fil = psp_render_get_tex_filter() ? GL_LINEAR : GL_NEAREST;
             *out_w = BASE_W;
             *out_h = BASE_H;
@@ -1414,7 +1454,8 @@ static int gl_init(int width, int height) {
     g_gl.VertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(gl_vert), (void *)offsetof(gl_vert, u));
     g_gl.EnableVertexAttribArray(4);
     g_gl.VertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(gl_vert), (void *)offsetof(gl_vert, w));
-    g_gl.Enable(GL_DEPTH_CLAMP);
+    g_gl.EnableVertexAttribArray(5);
+    g_gl.VertexAttribPointer(5, 2, GL_FLOAT, GL_FALSE, (GLsizei)sizeof(gl_vert), (void *)offsetof(gl_vert, q));
 
     g_front_lock = SDL_CreateMutex();
     g_front_px = (uint32_t *)calloc((size_t)(BASE_W * MAX_SCALE) * (size_t)(BASE_H * MAX_SCALE), 4u);
@@ -1524,6 +1565,8 @@ static void pack_vert(gl_vert *dst, const psp_vertex *src) {
     dst->a = (float)((src->rgba >> 24) & 0xFFu) / 255.0f;
     dst->u = src->u;
     dst->v = src->v;
+    dst->q = src->uv_q != 0.0f ? src->uv_q : 1.0f;
+    dst->fog = src->fog;
 }
 
 static int draw_state_batch_eq(const psp_draw_state *a, const psp_draw_state *b) {
@@ -1568,7 +1611,11 @@ static int draw_state_batch_eq(const psp_draw_state *a, const psp_draw_state *b)
                a->sfunc == b->sfunc && a->sref == b->sref && a->smask == b->smask &&
                a->sfail == b->sfail && a->szfail == b->szfail && a->szpass == b->szpass)) &&
            a->mask_rgb == b->mask_rgb &&
-           a->mask_a == b->mask_a;
+           a->mask_a == b->mask_a &&
+           a->minz == b->minz &&
+           a->maxz == b->maxz &&
+           a->fog_enable == b->fog_enable &&
+           (!a->fog_enable || a->fog_col == b->fog_col);
 }
 
 static void gl_commit_draw(int prim, int is_2d_prim, GLenum gl_prim, int emit_n,
@@ -1608,6 +1655,26 @@ static void gl_commit_draw(int prim, int is_2d_prim, GLenum gl_prim, int emit_n,
     if (inv || g_sc.wr != wr || g_sc.wg != wg || g_sc.wb != wb || g_sc.wa != wa) {
         g_gl.ColorMask(wr, wg, wb, wa);
         g_sc.wr = wr; g_sc.wg = wg; g_sc.wb = wb; g_sc.wa = wa;
+    }
+
+    const int dclamp_on = (st->clear || is_2d_prim) ? 1 : 0;
+    if (inv || g_sc.depth_clamp_on != dclamp_on) {
+        if (dclamp_on) g_gl.Enable(GL_DEPTH_CLAMP);
+        else g_gl.Disable(GL_DEPTH_CLAMP);
+        g_sc.depth_clamp_on = dclamp_on;
+    }
+
+    const int zclip_on = (!st->clear && !is_2d_prim && st->maxz > st->minz &&
+                          (st->minz > 0 || st->maxz < 65535)) ? 1 : 0;
+    if (inv || g_sc.z_clip_on != zclip_on) {
+        if (zclip_on) {
+            g_gl.Enable(GL_CLIP_DISTANCE0);
+            g_gl.Enable(GL_CLIP_DISTANCE1);
+        } else {
+            g_gl.Disable(GL_CLIP_DISTANCE0);
+            g_gl.Disable(GL_CLIP_DISTANCE1);
+        }
+        g_sc.z_clip_on = zclip_on;
     }
 
     const int cull_on = (!st->clear && !is_2d_prim && st->cull) ? 1 : 0;
@@ -1662,7 +1729,7 @@ static void gl_commit_draw(int prim, int is_2d_prim, GLenum gl_prim, int emit_n,
             g_sc.stencil_sfail = GL_REPLACE; g_sc.stencil_szfail = GL_REPLACE; g_sc.stencil_szpass = GL_REPLACE;
         }
     } else if (!st->clear && st->stest) {
-        const GLuint swm = (st->mask_a & 0xFFu) != 0xFFu ? (~st->mask_a & 0xFFu) : 0xFFu;
+        const GLuint swm = (~st->mask_a) & 0xFFu;
         const GLenum sf = gl_cmp_func(st->sfunc);
         const GLint sr = st->sref & 0xFF;
         const GLuint sm = (GLuint)(st->smask & 0xFF);
@@ -1729,6 +1796,23 @@ static void gl_commit_draw(int prim, int is_2d_prim, GLenum gl_prim, int emit_n,
     const int gr = st->gouraud ? 1 : 0;
     if (inv || g_sc.u_clear_mode != cm) { g_gl.Uniform1i(u_clear_mode, cm); g_sc.u_clear_mode = cm; }
     if (inv || g_sc.u_gouraud != gr)    { g_gl.Uniform1i(u_gouraud, gr);    g_sc.u_gouraud = gr; }
+    if (inv || g_sc.u_z_clip != zclip_on || g_sc.u_minz != st->minz || g_sc.u_maxz != st->maxz) {
+        g_gl.Uniform1i(u_z_clip, zclip_on);
+        g_gl.Uniform2f(u_z_bounds, (float)st->minz, (float)st->maxz);
+        g_sc.u_z_clip = zclip_on;
+        g_sc.u_minz = st->minz;
+        g_sc.u_maxz = st->maxz;
+    }
+
+    const int fe = (!st->clear && st->fog_enable) ? 1 : 0;
+    if (inv || g_sc.u_fog_enable != fe) { g_gl.Uniform1i(u_fog_enable, fe); g_sc.u_fog_enable = fe; }
+    if (fe && (inv || g_sc.u_fog_col != st->fog_col)) {
+        g_gl.Uniform4f(u_fog_col,
+                       (float)(st->fog_col & 0xFFu) / 255.0f,
+                       (float)((st->fog_col >> 8) & 0xFFu) / 255.0f,
+                       (float)((st->fog_col >> 16) & 0xFFu) / 255.0f, 1.0f);
+        g_sc.u_fog_col = st->fog_col;
+    }
 
     if (!st->clear && st->tex_enable) {
         if (tid) gl_bind_tex0(tid);
@@ -1788,6 +1872,7 @@ static void gl_commit_draw(int prim, int is_2d_prim, GLenum gl_prim, int emit_n,
     g_gl.DrawArrays(gl_prim, first_v, emit_n);
 
     fb->has_draws = 1;
+    fb->ever_drawn = 1;
     psp_render_add_pixels((uint64_t)emit_n * (uint64_t)S * (uint64_t)S);
     if (g_prof_gl > 0) g_prof_gl_batches++;
 }
@@ -1814,11 +1899,12 @@ static GLenum pack_verts(gl_vert *out, int prim, const psp_vertex *v, int count)
             gl_vert a, b, ab, ba;
             pack_vert(&a, &v[i * 2]);
             pack_vert(&b, &v[i * 2 + 1]);
+            a.w = b.w = 1.0f;
             ab = b; ab.y = a.y; ab.v = a.v;
             ba = a; ba.y = b.y; ba.v = b.v;
             /* Last vertex of BOTH triangles is b so flat/clear uses v1's color & z. */
-            ba.r = b.r; ba.g = b.g; ba.b = b.b; ba.a = b.a; ba.z = b.z; ba.w = b.w;
-            ab.r = b.r; ab.g = b.g; ab.b = b.b; ab.a = b.a; ab.z = b.z; ab.w = b.w;
+            ba.r = b.r; ba.g = b.g; ba.b = b.b; ba.a = b.a; ba.z = b.z; ba.w = 1.0f;
+            ab.r = b.r; ab.g = b.g; ab.b = b.b; ab.a = b.a; ab.z = b.z; ab.w = 1.0f;
             out[i * 6 + 0] = a;
             out[i * 6 + 1] = ab;
             out[i * 6 + 2] = b;

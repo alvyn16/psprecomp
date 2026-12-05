@@ -1128,10 +1128,10 @@ static void test_hires_scale_and_gl_fallback(void) {
         pst.sc_y1 = 271;
         pst.zwrite = 1;
         psp_vertex pv[4] = {
-            { 0,   0,   0.0f,   0.0f, 32768.0f, 0xFFFFFFFFu, 0.0f, 0.0f, 0, { 0, 0, 0, 19.0f } },
-            { 480, 0,   480.0f, 0.0f, 32768.0f, 0xFFFFFFFFu, 2.0f, 0.0f, 0, { 0, 0, 0, 1.0f } },
-            { 480, 272, 480.0f, 272.0f, 32768.0f, 0xFFFFFFFFu, 2.0f, 2.0f, 0, { 0, 0, 0, 1.0f } },
-            { 0,   272, 0.0f,   272.0f, 32768.0f, 0xFFFFFFFFu, 0.0f, 2.0f, 0, { 0, 0, 0, 19.0f } }
+            { 0,   0,   0.0f,   0.0f, 32768.0f, 0xFFFFFFFFu, 0.0f, 0.0f, 0, { 0, 0, 0, 19.0f }, 1.0f, 0.0f },
+            { 480, 0,   480.0f, 0.0f, 32768.0f, 0xFFFFFFFFu, 2.0f, 0.0f, 0, { 0, 0, 0, 1.0f },  1.0f, 0.0f },
+            { 480, 272, 480.0f, 272.0f, 32768.0f, 0xFFFFFFFFu, 2.0f, 2.0f, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f },
+            { 0,   272, 0.0f,   272.0f, 32768.0f, 0xFFFFFFFFu, 0.0f, 2.0f, 0, { 0, 0, 0, 19.0f }, 1.0f, 0.0f }
         };
         psp_vertex ptris[6] = { pv[0], pv[1], pv[2], pv[0], pv[2], pv[3] };
         psp_render_current()->set_target(FB, 512, PSP_TPSM_8888);
@@ -1144,6 +1144,53 @@ static void test_hires_scale_and_gl_fallback(void) {
                   "gl perspective-correct w interpolation samples green at s=0.25: 0x%08X",
                   front2x[200 * 960 + 240]);
         }
+
+        /* Re-sample the just-presented FBO FB without redrawing it (ever_drawn survives present). */
+        pst.tex_addr = FB;
+        pst.tex_bw = 512;
+        pst.tex_w = 512;
+        pst.tex_h = 512;
+        psp_vertex sample_rect[2] = {
+            { 0,   0,   0.0f,   0.0f, 32768.0f, 0xFFFFFFFFu, 0.0f,   0.0f,   0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f },
+            { 480, 272, 480.0f, 272.0f, 32768.0f, 0xFFFFFFFFu, 480.0f, 272.0f, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f }
+        };
+        psp_render_current()->set_target(0x04110000u, 512, PSP_TPSM_8888);
+        psp_render_current()->draw(PSP_PRIM_SPRITES, sample_rect, 2, &pst);
+        psp_render_current()->finish();
+        /* Verify 3D Z clipping (GL_DEPTH_CLAMP disabled on 3D): left z=32768 draws, right z=131072 clips. */
+        psp_draw_state zst;
+        memset(&zst, 0, sizeof zst);
+        zst.sc_x1 = 479;
+        zst.sc_y1 = 271;
+        zst.zwrite = 1;
+        psp_vertex clr[2] = {
+            { 0,   0,   0.0f,   0.0f, 0.0f, 0xFF000000u, 0, 0, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f },
+            { 480, 272, 480.0f, 272.0f, 0.0f, 0xFF000000u, 0, 0, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f }
+        };
+        psp_draw_state clrst = zst;
+        clrst.clear = 1;
+        clrst.clear_color = 1;
+        clrst.clear_alpha = 1;
+        clrst.clear_depth = 1;
+        psp_render_current()->set_target(FB, 512, PSP_TPSM_8888);
+        psp_render_current()->draw(PSP_PRIM_SPRITES, clr, 2, &clrst);
+        psp_vertex ztri[3] = {
+            { 0,   0,   0.0f,   0.0f,   0.0f,      0xFF00FF00u, 0, 0, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f },
+            { 480, 0,   480.0f, 0.0f,   131072.0f, 0xFF00FF00u, 0, 0, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f },
+            { 0,   272, 0.0f,   272.0f, 0.0f,      0xFF00FF00u, 0, 0, 0, { 0, 0, 0, 1.0f }, 1.0f, 0.0f }
+        };
+        psp_render_current()->draw(PSP_PRIM_TRIANGLES, ztri, 3, &zst);
+        psp_render_current()->finish();
+        psp_render_current()->present();
+        if (front2x && psp_render_copy_front(front2x, 960u * 544u, &fw, &fh) == 0 && fw == 960) {
+            CHECK(front2x[20 * 960 + 20] == 0xFF00FF00u,
+                  "gl 3D Z clipping keeps in-range z<=65535 at (20,20): 0x%08X",
+                  front2x[20 * 960 + 20]);
+            CHECK(front2x[20 * 960 + 700] == 0xFF000000u,
+                  "gl 3D Z clipping discards out-of-range z>65535 at (700,20): 0x%08X",
+                  front2x[20 * 960 + 700]);
+        }
+
         if (front2x) free(front2x);
         }
     }
@@ -1153,6 +1200,100 @@ static void test_hires_scale_and_gl_fallback(void) {
     CHECK(psp_render_current() == &psp_render_software,
           "pending software switch restores software backend");
 #endif
+}
+
+/* VT_MORPH_COUNT + GE_MORPH*, transformed SPRITES behind-the-eye filtering, and TMATRIX. */
+static void test_morph_tmatrix_and_behind_sprites(void) {
+    psp_ge_reset();
+    clear_fb();
+    g_pc = 0;
+    cmd(0x10, (VERTS >> 8) & 0xFF0000);
+    cmd(0x9C, FB & 0xFFFFFF);
+    cmd(0x9D, ((FB >> 8) & 0xFF0000) | 480);
+    /* 2 morph targets (bit 18 = 1), 2D through, tex float + col8888 + pos float (24 * 2 = 48). */
+    const uint32_t VTYPE_MORPH2 = (1u << 23) | (1u << 18) | 3u | (7u << 2) | (3u << 7);
+    cmd(0x12, VTYPE_MORPH2);
+    fcmd(0x2C, 0.25f); /* MORPH0 */
+    fcmd(0x2D, 0.75f); /* MORPH1 */
+    /* Vertex 0 (targets 0 & 1): top-left morphs to (40,40) */
+    fvertex_z(0,  0.0f,  0.0f, 0.0f, 0xFF00FF00u);
+    fvertex_z(1, 53.3333f, 53.3333f, 0.0f, 0xFF00FF00u); /* 0.25*0 + 0.75*53.33 = 40 */
+    /* Vertex 1 (targets 0 & 1): bottom-right morphs to (100,100) */
+    fvertex_z(2, 100.0f, 100.0f, 0.0f, 0xFF00FF00u);
+    fvertex_z(3, 100.0f, 100.0f, 0.0f, 0xFF00FF00u);
+    cmd(0x01, VERTS & 0xFFFFFF);
+    cmd(0x04, (6u << 16) | 2u); /* SPRITES */
+    end_list();
+    CHECK(pixel(20, 20) == 0u, "morphed sprite shifted away from (20,20): 0x%08X", pixel(20, 20));
+    CHECK(pixel(70, 70) == 0xFF00FF00u, "morphed sprite draws at blended bounds (70,70): 0x%08X", pixel(70, 70));
+
+    /* Transformed SPRITES with a behind-the-eye corner must be skipped, not stretched. */
+    psp_ge_reset();
+    clear_fb();
+    g_pc = 0;
+    cmd(0x10, (VERTS >> 8) & 0xFF0000);
+    cmd(0x9C, FB & 0xFFFFFF);
+    cmd(0x9D, ((FB >> 8) & 0xFF0000) | 480);
+    cmd(0x12, VTYPE_3D);
+    fcmd(0x42, 240.0f);  fcmd(0x43, -136.0f);
+    fcmd(0x45, 2048.0f); fcmd(0x46, 2048.0f);
+    cmd(0x4C, (2048 - 240) << 4);
+    cmd(0x4D, (2048 - 136) << 4);
+    const float ident[12] = { 1,0,0, 0,1,0, 0,0,1, 0,0,0 };
+    cmd(0x3A, 0); for (int k = 0; k < 12; k++) fcmd(0x3B, ident[k]);
+    cmd(0x3C, 0); for (int k = 0; k < 12; k++) fcmd(0x3D, ident[k]);
+    const float proj[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,-1, 0,0,0,0 };
+    cmd(0x3E, 0); for (int k = 0; k < 16; k++) fcmd(0x3F, proj[k]);
+    /* Sprite pair 0: corner 0 behind the eye (z=+1 -> w=-1), corner 1 in front (0.8, -0.8, -1). */
+    fvertex_z(0, -0.8f,  0.8f,  1.0f, 0xFF0000FFu);
+    fvertex_z(1,  0.8f, -0.8f, -1.0f, 0xFF0000FFu);
+    /* Sprite pair 1: both corners cleanly in front covering x in [240..360], y in [68..136]. */
+    fvertex_z(2,  0.0f,  0.5f, -1.0f, 0xFF00FF00u);
+    fvertex_z(3,  0.5f,  0.0f, -1.0f, 0xFF00FF00u);
+    cmd(0x01, VERTS & 0xFFFFFF);
+    cmd(0x04, (6u << 16) | 4u); /* SPRITES x4 verts (2 pairs) */
+    end_list();
+    CHECK(pixel(20, 20) == 0u, "behind sprite pair skipped instead of using stale vertex: 0x%08X", pixel(20, 20));
+    CHECK(pixel(300, 100) == 0xFF00FF00u, "valid sprite pair after behind pair renders cleanly: 0x%08X", pixel(300, 100));
+
+    /* TMATRIX (GU_TEXTURE_MATRIX + GU_POSITION) projects 3D XY into 2x2 texture. */
+    psp_ge_reset();
+    clear_fb();
+    psp_write32(TEX + 0,  0xFF111111u);
+    psp_write32(TEX + 4,  0xFF222222u);
+    psp_write32(TEX + 8,  0xFF333333u);
+    psp_write32(TEX + 12, 0xFF444444u);
+    g_pc = 0;
+    cmd(0x10, (VERTS >> 8) & 0xFF0000);
+    cmd(0x9C, FB & 0xFFFFFF);
+    cmd(0x9D, ((FB >> 8) & 0xFF0000) | 480);
+    cmd(0x12, VTYPE_3D);
+    fcmd(0x42, 240.0f);  fcmd(0x43, -136.0f);
+    fcmd(0x45, 2048.0f); fcmd(0x46, 2048.0f);
+    cmd(0x4C, (2048 - 240) << 4);
+    cmd(0x4D, (2048 - 136) << 4);
+    cmd(0x3A, 0); for (int k = 0; k < 12; k++) fcmd(0x3B, ident[k]);
+    cmd(0x3C, 0); for (int k = 0; k < 12; k++) fcmd(0x3D, ident[k]);
+    cmd(0x3E, 0); for (int k = 0; k < 16; k++) fcmd(0x3F, proj[k]);
+    /* TMATRIX: u = x * 0.5 + 0.5, v = y * -0.5 + 0.5, q = 1 (row2 = 0,0,0,1 -> col3.z = 1) */
+    const float tmat[12] = { 0.5f,0,0, 0,-0.5f,0, 0,0,0, 0.5f,0.5f,1.0f };
+    cmd(0x40, 0); for (int k = 0; k < 12; k++) fcmd(0x41, tmat[k]);
+    cmd(0xC0, 1u); /* GU_TEXTURE_MATRIX (1) + GU_POSITION (0) */
+    cmd(0x1E, 1);
+    cmd(0xC3, 3);
+    cmd(0xA0, TEX & 0xFFFFFF);
+    cmd(0xA8, ((TEX >> 8) & 0xFF0000) | 2u);
+    cmd(0xB8, (1u << 8) | 1u); /* 2x2 */
+    cmd(0xC9, 3); /* replace */
+    fvertex_z(0, -1.0f,  1.0f, -1.0f, 0xFFFFFFFFu); /* uv (0, 0) */
+    fvertex_z(1,  1.0f,  1.0f, -1.0f, 0xFFFFFFFFu); /* uv (1, 0) */
+    fvertex_z(2,  1.0f, -1.0f, -1.0f, 0xFFFFFFFFu); /* uv (1, 1) */
+    fvertex_z(3, -1.0f, -1.0f, -1.0f, 0xFFFFFFFFu); /* uv (0, 1) */
+    cmd(0x01, VERTS & 0xFFFFFF);
+    cmd(0x04, (5u << 16) | 4u); /* TRIANGLE_FAN */
+    end_list();
+    CHECK(pixel(400, 220) == 0xFF444444u,
+          "TMATRIX GU_POSITION samples bottom-right texel at (400,220): 0x%08X", pixel(400, 220));
 }
 
 int main(void) {
@@ -1185,6 +1326,7 @@ int main(void) {
     test_list_offset_origin_and_uncached_stall();
     test_skinning();
     test_stencil_cull_and_mask();
+    test_morph_tmatrix_and_behind_sprites();
     test_hires_scale_and_gl_fallback();
 
     psp_mem_free();
