@@ -84,7 +84,7 @@
 /* Virtual microseconds in one scheduler tick, and the most real time a park
  * will ever spend (see the clock note above). */
 #define TICK_US      1000ull
-#define REAL_TICK_US 250ull
+#define REAL_TICK_US 100ull
 #define FRAME_US     16667ull      /* 59.94 Hz, the vblank a frame wait means */
 
 #define HOST_STACK_BYTES (16u * 1024u * 1024u)
@@ -439,7 +439,8 @@ static int park_us(uint64_t timeout_us) {
     int woken = 0;
     if (t) {
         const uint64_t cap =
-            (t->wait_kind == W_DELAY && timeout_us >= TICK_US) ? 4000ull :
+            (t->wait_kind == W_DELAY && timeout_us >= 50000ull) ? 33000ull :
+            (t->wait_kind == W_DELAY && timeout_us >= TICK_US)  ? 4000ull  :
             ((t->wait_kind != W_DELAY && timeout_us >= 5000ull) ? timeout_us : REAL_TICK_US);
         uint64_t real = timeout_us < cap ? timeout_us : cap;
         uint64_t t0 = g_prof_tm ? enter_us : 0;

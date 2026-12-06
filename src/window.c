@@ -529,6 +529,7 @@ static int SDLCALL window_main(void *arg) {
         const uint64_t fgen = psp_render_front_gen();
         const Uint32 now_ms = SDL_GetTicks();
         if (had_event || fgen != presented_gen || (Uint32)(now_ms - last_present_ms) >= 16u) {
+            const Uint32 prev_ms = last_present_ms;
 #ifdef PSPRECOMP_IMGUI_UI
             render(r, &tex, &tex_w, &tex_h, cur_filter, ov.aspect_mode);
 #else
@@ -536,7 +537,7 @@ static int SDLCALL window_main(void *arg) {
 #endif
             presented_gen = fgen;
             last_present_ms = SDL_GetTicks();
-            if (vsync) {
+            if (vsync && (Uint32)(last_present_ms - prev_ms) >= 14u) {
                 next = last_present_ms;            /* SDL_RenderPresent paced us */
             } else {
                 next += 16;

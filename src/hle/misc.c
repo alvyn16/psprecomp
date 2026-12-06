@@ -567,9 +567,9 @@ static void hle_RtcGetCurrentTick(void) {
     static uint64_t s_last_ns = 0;
     static uint32_t s_spin_hits = 0;
     if (now >= s_last_ns && (now - s_last_ns) < 4000ull) {
-        if (++s_spin_hits >= 64u) {
+        if (++s_spin_hits >= 512u) {
             s_spin_hits = 0;
-            psp_threadman_delay(200);
+            psp_threadman_delay(50);
             now = rtc_now_ns();
         }
     } else {
